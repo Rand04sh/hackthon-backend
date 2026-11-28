@@ -55,8 +55,9 @@ describe('Swagger & security headers (e2e)', () => {
     ]) {
       expect(paths).toHaveProperty(path);
     }
-    expect(components.schemas).toHaveProperty('CreateUserDto');
+    expect(components.schemas).toHaveProperty('UpdateUserDto');
     expect(components.schemas).toHaveProperty('LoginDto');
+    expect(components.schemas).toHaveProperty('RegisterDto');
     expect(components.securitySchemes).toHaveProperty('access-token');
   });
 
@@ -69,6 +70,9 @@ describe('Swagger & security headers (e2e)', () => {
       { 'access-token': [] },
     ]);
     expect(res.body.paths['/auth/admin'].get.security).toEqual([
+      { 'access-token': [] },
+    ]);
+    expect(res.body.paths['/users'].get.security).toEqual([
       { 'access-token': [] },
     ]);
     expect(res.body.paths['/auth/login'].post.security).toBeUndefined();

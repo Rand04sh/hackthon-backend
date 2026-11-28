@@ -31,7 +31,11 @@ async function bootstrap() {
     .filter(Boolean);
   app.enableCors({ origin: origins });
 
+
+if (config.get<string>('nodeEnv') !== 'production') {
   setupSwagger(app);
+}
+
 
   const port = config.get<number>('port', 3000);
   await app.listen(port);

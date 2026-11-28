@@ -1,3 +1,4 @@
+
 import { Test, TestingModule } from '@nestjs/testing';
 import { vi } from 'vitest';
 import { getModelToken } from '@nestjs/mongoose';
@@ -13,6 +14,7 @@ const VALID_ID = '64b64c5f2f1a2b3c4d5e6f70';
 
 describe('UsersService', () => {
   let service: UsersService;
+
   const userModel = {
     create: vi.fn(),
     find: vi.fn(),
@@ -22,10 +24,14 @@ describe('UsersService', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         UsersService,
-        { provide: getModelToken(User.name), useValue: userModel },
+        {
+          provide: getModelToken(User.name),
+          useValue: userModel,
+        },
       ],
     }).compile();
 
@@ -68,9 +74,16 @@ describe('UsersService', () => {
   });
 
   describe('findAll', () => {
-    it('returns all users as lean objects', async () => {
-      const users = [{ _id: VALID_ID, email: 'awa@example.com' }];
-      userModel.find.mockReturnValue({ lean: () => Promise.resolve(users) });
+    it('returns all users without passwords', async () => {
+      const users = [
+        { _id: VALID_ID, email: 'awa@example.com' },
+      ];
+
+      userModel.find.mockReturnValue({
+        select: () => ({
+          lean: () => Promise.resolve(users),
+        }),
+      });
 
       await expect(service.findAll()).resolves.toEqual(users);
       expect(userModel.find).toHaveBeenCalledWith();
@@ -79,27 +92,40 @@ describe('UsersService', () => {
 
   describe('findOne', () => {
     it('rejects invalid MongoDB ids', async () => {
-      await expect(service.findOne('not-an-id')).rejects.toBeInstanceOf(
-        BadRequestException,
-      );
+      await expect(
+        service.findOne('not-an-id'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
       expect(userModel.findById).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException for a missing user', async () => {
-      userModel.findById.mockReturnValue({ lean: () => Promise.resolve(null) });
-
-      await expect(service.findOne(VALID_ID)).rejects.toBeInstanceOf(
-        NotFoundException,
-      );
-    });
-
-    it('returns a user', async () => {
-      const user = { _id: VALID_ID, email: 'awa@example.com' };
       userModel.findById.mockReturnValue({
-        lean: () => Promise.resolve(user),
+        select: () => ({
+          lean: () => Promise.resolve(null),
+        }),
       });
 
-      await expect(service.findOne(VALID_ID)).resolves.toEqual(user);
+      await expect(
+        service.findOne(VALID_ID),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('returns a user without password', async () => {
+      const user = {
+        _id: VALID_ID,
+        email: 'awa@example.com',
+      };
+
+      userModel.findById.mockReturnValue({
+        select: () => ({
+          lean: () => Promise.resolve(user),
+        }),
+      });
+
+      await expect(
+        service.findOne(VALID_ID),
+      ).resolves.toEqual(user);
     });
   });
 
@@ -108,14 +134,24 @@ describe('UsersService', () => {
       const user = {
         set: vi.fn(),
         save: vi.fn().mockResolvedValue(undefined),
-        toObject: () => ({ _id: VALID_ID, name: 'Awa New' }),
+        toObject: () => ({
+          _id: VALID_ID,
+          name: 'Awa New',
+        }),
       };
+
       userModel.findById.mockResolvedValue(user);
 
-      await service.update(VALID_ID, { name: 'Awa New' });
+      await service.update(VALID_ID, {
+        name: 'Awa New',
+      });
 
       expect(user.set).toHaveBeenCalledWith('name', 'Awa New');
-      expect(user.set).not.toHaveBeenCalledWith('password', expect.anything());
+
+      expect(user.set).not.toHaveBeenCalledWith(
+        'password',
+        expect.anything(),
+      );
     });
 
     it('updates a user and strips the password from the response', async () => {
@@ -128,9 +164,12 @@ describe('UsersService', () => {
           password: 'salt:hash',
         }),
       };
+
       userModel.findById.mockResolvedValue(user);
 
-      const result = await service.update(VALID_ID, { name: 'Awa New' });
+      const result = await service.update(VALID_ID, {
+        name: 'Awa New',
+      });
 
       expect(result).not.toHaveProperty('password');
       expect(result.name).toBe('Awa New');
@@ -140,7 +179,9 @@ describe('UsersService', () => {
       userModel.findById.mockResolvedValue(null);
 
       await expect(
-        service.update(VALID_ID, { name: 'Ghost' }),
+        service.update(VALID_ID, {
+          name: 'Ghost',
+        }),
       ).rejects.toBeInstanceOf(NotFoundException);
     });
 
@@ -150,10 +191,13 @@ describe('UsersService', () => {
         save: vi.fn().mockRejectedValue({ code: 11000 }),
         toObject: () => ({}),
       };
+
       userModel.findById.mockResolvedValue(user);
 
       await expect(
-        service.update(VALID_ID, { email: 'taken@example.com' }),
+        service.update(VALID_ID, {
+          email: 'taken@example.com',
+        }),
       ).rejects.toBeInstanceOf(ConflictException);
     });
   });
@@ -164,9 +208,9 @@ describe('UsersService', () => {
         lean: () => Promise.resolve(null),
       });
 
-      await expect(service.remove(VALID_ID)).rejects.toBeInstanceOf(
-        NotFoundException,
-      );
+      await expect(
+        service.remove(VALID_ID),
+      ).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 });

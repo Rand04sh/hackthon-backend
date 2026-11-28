@@ -1,9 +1,10 @@
+
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsEmail,
-  IsIn,
   IsOptional,
   IsString,
+  MaxLength,
   MinLength,
 } from 'class-validator';
 
@@ -22,10 +23,6 @@ export class UpdateUserDto {
   @IsOptional()
   @IsString()
   @MinLength(8)
+  @MaxLength(72)
   password?: string;
-
-  @ApiPropertyOptional({ enum: ['user', 'admin'] })
-  @IsOptional()
-  @IsIn(['user', 'admin'])
-  role?: string;
 }

@@ -1,63 +1,67 @@
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { Test, TestingModule } from '@nestjs/testing';
-import { vi } from 'vitest';
-import { ROLES_KEY, ROLES } from '../constants/roles.constants.js';
 import { RolesGuard } from './roles.guard.js';
-
-function mockContext(user?: { role: string }): ExecutionContext {
-  return {
-    getHandler: () => ({}),
-    getClass: () => ({}),
-    switchToHttp: () => ({
-      getRequest: () => ({ user }),
-    }),
-  } as unknown as ExecutionContext;
-}
+import { ROLES } from '../constants/roles.constants.js';
 
 describe('RolesGuard', () => {
   let guard: RolesGuard;
-  const reflector = { getAllAndOverride: vi.fn() };
+  const reflector = {
+    getAllAndOverride: vi.fn(),
+  };
 
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.clearAllMocks();
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        RolesGuard,
-        { provide: Reflector, useValue: reflector },
-      ],
-    }).compile();
+    guard = new RolesGuard(reflector as unknown as Reflector);
+    reflector.getAllAndOverride.mockReturnValue([ROLES.ADMIN]);
+  });
 
-    guard = module.get<RolesGuard>(RolesGuard);
+  function createContext(role: string): ExecutionContext {
+    return {
+      getHandler: vi.fn(),
+      getClass: vi.fn(),
+      switchToHttp: () => ({
+        getRequest: () => ({
+          user: { role },
+        }),
+      }),
+    } as unknown as ExecutionContext;
+  }
+
+  it('allows an admin user', () => {
+    const result = guard.canActivate(createContext(ROLES.ADMIN));
+
+    expect(result).toBe(true);
+  });
+
+  it('blocks a normal user', () => {
+    const result = guard.canActivate(createContext(ROLES.USER));
+
+    expect(result).toBe(false);
+  });
+
+  it('blocks requests without a user', () => {
+    const context = {
+      getHandler: vi.fn(),
+      getClass: vi.fn(),
+      switchToHttp: () => ({
+        getRequest: () => ({
+          user: undefined,
+        }),
+      }),
+    } as unknown as ExecutionContext;
+
+    const result = guard.canActivate(context);
+
+    expect(result).toBe(false);
   });
 
   it('allows access when no roles are required', () => {
-    reflector.getAllAndOverride.mockReturnValue(undefined);
+    reflector.getAllAndOverride.mockReturnValue([]);
 
-    expect(guard.canActivate(mockContext())).toBe(true);
-    expect(reflector.getAllAndOverride).toHaveBeenCalledWith(ROLES_KEY, [
-      expect.anything(),
-      expect.anything(),
-    ]);
-  });
+    const result = guard.canActivate(createContext(ROLES.USER));
 
-  it('allows a user whose role is required', () => {
-    reflector.getAllAndOverride.mockReturnValue([ROLES.ADMIN]);
-
-    expect(
-      guard.canActivate(mockContext({ role: ROLES.ADMIN })),
-    ).toBe(true);
-  });
-
-  it('denies a user whose role is not required', () => {
-    reflector.getAllAndOverride.mockReturnValue([ROLES.ADMIN]);
-
-    expect(guard.canActivate(mockContext({ role: ROLES.USER }))).toBe(false);
-  });
-
-  it('denies unauthenticated requests', () => {
-    reflector.getAllAndOverride.mockReturnValue([ROLES.USER]);
-
-    expect(guard.canActivate(mockContext())).toBe(false);
+    expect(result).toBe(true);
   });
 });

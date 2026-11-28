@@ -24,9 +24,14 @@ export class UsersService {
     }
   }
 
-  async findAll() {
-    return this.userModel.find().lean();
-  }
+  
+async findAll() {
+  return this.userModel
+    .find()
+    .select('-password')
+    .lean();
+}
+
 
   async findByEmail(email: string) {
     return this.userModel
@@ -36,7 +41,10 @@ export class UsersService {
 
   async findOne(id: string) {
     this.assertValidId(id);
-    const user = await this.userModel.findById(id).lean();
+    const user = await this.userModel
+  .findById(id)
+  .select('-password')
+  .lean();
     if (!user) {
       throw new NotFoundException(`User ${id} not found`);
     }
