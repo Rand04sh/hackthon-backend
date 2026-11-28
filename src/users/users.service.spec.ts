@@ -1,4 +1,3 @@
-
 import { Test, TestingModule } from '@nestjs/testing';
 import { vi } from 'vitest';
 import { getModelToken } from '@nestjs/mongoose';
@@ -75,9 +74,7 @@ describe('UsersService', () => {
 
   describe('findAll', () => {
     it('returns all users without passwords', async () => {
-      const users = [
-        { _id: VALID_ID, email: 'awa@example.com' },
-      ];
+      const users = [{ _id: VALID_ID, email: 'awa@example.com' }];
 
       userModel.find.mockReturnValue({
         select: () => ({
@@ -92,9 +89,9 @@ describe('UsersService', () => {
 
   describe('findOne', () => {
     it('rejects invalid MongoDB ids', async () => {
-      await expect(
-        service.findOne('not-an-id'),
-      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.findOne('not-an-id')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
 
       expect(userModel.findById).not.toHaveBeenCalled();
     });
@@ -106,9 +103,9 @@ describe('UsersService', () => {
         }),
       });
 
-      await expect(
-        service.findOne(VALID_ID),
-      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.findOne(VALID_ID)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
     });
 
     it('returns a user without password', async () => {
@@ -123,9 +120,7 @@ describe('UsersService', () => {
         }),
       });
 
-      await expect(
-        service.findOne(VALID_ID),
-      ).resolves.toEqual(user);
+      await expect(service.findOne(VALID_ID)).resolves.toEqual(user);
     });
   });
 
@@ -148,10 +143,7 @@ describe('UsersService', () => {
 
       expect(user.set).toHaveBeenCalledWith('name', 'Awa New');
 
-      expect(user.set).not.toHaveBeenCalledWith(
-        'password',
-        expect.anything(),
-      );
+      expect(user.set).not.toHaveBeenCalledWith('password', expect.anything());
     });
 
     it('updates a user and strips the password from the response', async () => {
@@ -208,9 +200,18 @@ describe('UsersService', () => {
         lean: () => Promise.resolve(null),
       });
 
-      await expect(
-        service.remove(VALID_ID),
-      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.remove(VALID_ID)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+    it('deletes an existing user successfully', async () => {
+      userModel.findByIdAndDelete.mockReturnValue({
+        lean: () => Promise.resolve({ _id: VALID_ID }),
+      });
+
+      await expect(service.remove(VALID_ID)).resolves.toEqual({
+        deleted: true,
+      });
     });
   });
 });

@@ -4,15 +4,17 @@ import {
   IsEmail,
   IsOptional,
   IsString,
-  MaxLength,
+  IsByteLength,
   MinLength,
+  IsNotEmpty,
 } from 'class-validator';
 
 export class UpdateUserDto {
   @ApiPropertyOptional({ example: 'Awa Diallo' })
-  @IsOptional()
-  @IsString()
-  name?: string;
+ @IsOptional()
+@IsString()
+@IsNotEmpty()
+name?: string;
 
   @ApiPropertyOptional({ example: 'awa@example.com' })
   @IsOptional()
@@ -23,6 +25,6 @@ export class UpdateUserDto {
   @IsOptional()
   @IsString()
   @MinLength(8)
-  @MaxLength(72)
+  @IsByteLength(1, 72)
   password?: string;
 }

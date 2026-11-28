@@ -1,4 +1,3 @@
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ForbiddenException } from '@nestjs/common';
 import { UsersController } from './users.controller.js';
@@ -18,9 +17,7 @@ describe('UsersController', () => {
   beforeEach(() => {
     vi.clearAllMocks();
 
-    controller = new UsersController(
-      usersService as unknown as UsersService,
-    );
+    controller = new UsersController(usersService as unknown as UsersService);
   });
 
   const normalUser = {
@@ -61,22 +58,26 @@ describe('UsersController', () => {
 
   describe('update', () => {
     it('allows a user to update their own account', () => {
-      controller.update(
-        'user-1',
-        { name: 'New Name' },
-        { user: normalUser },
-      );
+      controller.update('user-1', { name: 'New Name' }, { user: normalUser });
 
       expect(usersService.update).toHaveBeenCalled();
     });
 
+    it('allows admin to update another account', () => {
+      controller.update(
+        'user-2',
+        { name: 'Updated Name' },
+        { user: adminUser },
+      );
+
+      expect(usersService.update).toHaveBeenCalledWith('user-2', {
+        name: 'Updated Name',
+      });
+    });
+
     it('prevents a user from updating another account', () => {
       expect(() =>
-        controller.update(
-          'user-2',
-          { name: 'New Name' },
-          { user: normalUser },
-        ),
+        controller.update('user-2', { name: 'New Name' }, { user: normalUser }),
       ).toThrow(ForbiddenException);
     });
   });

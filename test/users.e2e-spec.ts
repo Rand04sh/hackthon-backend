@@ -86,9 +86,7 @@ describe('Users API (e2e)', () => {
   describe('authentication & authorization', () => {
     it('rejects unauthenticated requests with 401', async () => {
       await request(app.getHttpServer()).get('/users').expect(401);
-      await request(app.getHttpServer())
-        .get(`/users/${USER_ID}`)
-        .expect(401);
+      await request(app.getHttpServer()).get(`/users/${USER_ID}`).expect(401);
     });
 
     it('restricts GET /users to admins', async () => {
@@ -171,12 +169,61 @@ describe('Users API (e2e)', () => {
       expect(res.body.name).toBe('Awa New');
     });
 
+    it('rejects updating the role field', async () => {
+      await request(app.getHttpServer())
+        .patch(`/users/${USER_ID}`)
+        .set(auth(USER_ID))
+        .send({ role: 'admin' })
+        .expect(400);
+    });
+
+    it('rejects updating with an invalid email', async () => {
+      await request(app.getHttpServer())
+        .patch(`/users/${USER_ID}`)
+        .set(auth(USER_ID))
+        .send({ email: 'not-an-email' })
+        .expect(400);
+    });
+
+    it('rejects updating with an empty name', async () => {
+      await request(app.getHttpServer())
+        .patch(`/users/${USER_ID}`)
+        .set(auth(USER_ID))
+        .send({ name: '' })
+        .expect(400);
+    });
+
+    it('rejects updating with a password exceeding 72 bytes', async () => {
+      await request(app.getHttpServer())
+        .patch(`/users/${USER_ID}`)
+        .set(auth(USER_ID))
+        .send({ password: 'ا'.repeat(37) })
+        .expect(400);
+    });
+
     it('forbids updating another account', async () => {
       await request(app.getHttpServer())
         .patch(`/users/${OTHER_ID}`)
         .set(auth(USER_ID))
         .send({ name: 'Hacked' })
         .expect(403);
+    });
+    it('allows an admin to update another account', async () => {
+      const doc = {
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: () => ({ _id: OTHER_ID, name: 'Updated Name' }),
+      };
+      userModelMock.findById.mockResolvedValue(doc);
+
+      const res = await request(app.getHttpServer())
+        .patch(`/users/${OTHER_ID}`)
+        .set(auth('admin-1', 'admin'))
+        .send({ name: 'Updated Name' })
+        .expect(200);
+
+      expect(doc.set).toHaveBeenCalledWith('name', 'Updated Name');
+      expect(res.body.name).toBe('Updated Name');
     });
   });
 
@@ -199,6 +246,34 @@ describe('Users API (e2e)', () => {
         .delete(`/users/${OTHER_ID}`)
         .set(auth(USER_ID))
         .expect(403);
+    });
+    it('allows an admin to delete another account', async () => {
+      userModelMock.findByIdAndDelete.mockReturnValue(
+        leanQuery({ _id: OTHER_ID }),
+      );
+
+      const res = await request(app.getHttpServer())
+        .delete(`/users/${OTHER_ID}`)
+        .set(auth('admin-1', 'admin'))
+        .expect(200);
+
+      expect(res.body).toEqual({ deleted: true });
+    });
+    it('rejects deleting with a malformed user ID', async () => {
+      await request(app.getHttpServer())
+        .delete('/users/not-an-id')
+        .set(auth('admin-1', 'admin'))
+        .expect(400);
+
+      expect(userModelMock.findByIdAndDelete).not.toHaveBeenCalled();
+    });
+    it('returns 404 when deleting a non-existing user', async () => {
+      userModelMock.findByIdAndDelete.mockReturnValue(leanQuery(null));
+
+      await request(app.getHttpServer())
+        .delete(`/users/${OTHER_ID}`)
+        .set(auth('admin-1', 'admin'))
+        .expect(404);
     });
   });
 });

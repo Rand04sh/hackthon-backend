@@ -137,16 +137,48 @@ describe('Auth (e2e)', () => {
       .send({ name: 'Awa', email: 'awa@example.com', password: 'short' })
       .expect(400);
   });
+  it('rejects registration with an unauthorized role field', () => {
+  return request(app.getHttpServer())
+    .post('/auth/register')
+    .send({
+      name: 'Awa',
+      email: 'awa@example.com',
+      password: 'password123',
+      role: 'admin',
+    })
+    .expect(400);
+});
+it('rejects registration with an invalid email', () => {
+  return request(app.getHttpServer())
+    .post('/auth/register')
+    .send({
+      name: 'Awa',
+      email: 'not-an-email',
+      password: 'password123',
+    })
+    .expect(400);
+});
+it('rejects registration with an empty name', () => {
+  return request(app.getHttpServer())
+    .post('/auth/register')
+    .send({
+      name: '',
+      email: 'awa@example.com',
+      password: 'password123',
+    })
+    .expect(400);
+});
 
-  it('logs in with valid credentials and returns an access token', () => {
-    return request(app.getHttpServer())
-      .post('/auth/login')
-      .send({ email: 'awa@example.com', password: 'password123' })
-      .expect(200)
-      .expect((res) => {
-        expect(res.body.accessToken).toEqual(expect.any(String));
-      });
-  });
+ it('logs in with valid credentials and returns an access token', () => {
+  return request(app.getHttpServer())
+    .post('/auth/login')
+    .send({ email: 'awa@example.com', password: 'password123' })
+    .expect(200)
+    .expect((res) => {
+      expect(res.body.accessToken).toEqual(expect.any(String));
+      expect(res.body).not.toHaveProperty('password');
+    });
+});
 
   it('rejects login with a wrong password', () => {
     return request(app.getHttpServer())
@@ -222,4 +254,24 @@ describe('Auth (e2e)', () => {
         expect(res.body.message).toBe('Welcome, admin');
       });
   });
+  it('rejects registration with a password exceeding 72 bytes', () => {
+  return request(app.getHttpServer())
+    .post('/auth/register')
+    .send({
+      name: 'Awa',
+      email: 'awa@example.com',
+      password: 'ا'.repeat(37),
+    })
+    .expect(400);
+});
+
+it('rejects login with a password exceeding 72 bytes', () => {
+  return request(app.getHttpServer())
+    .post('/auth/login')
+    .send({
+      email: 'awa@example.com',
+      password: 'ا'.repeat(37),
+    })
+    .expect(400);
+});
 });
