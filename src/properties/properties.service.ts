@@ -57,6 +57,13 @@ export class PropertiesService {
     delete data.owner;
     delete data.status;
     delete data.lastConfirmedAt;
+    delete data.verificationStatus;
+    delete data.verificationDocuments;
+    delete data.verificationSubmittedAt;
+    delete data.verificationRejectionReason;
+    delete data.verificationReviewedBy;
+    delete data.verificationReviewedAt;
+    delete data.hiddenByVerificationRejection;
     data.owner = new Types.ObjectId(ownerId);
     data.images = images;
     try {
@@ -69,12 +76,43 @@ export class PropertiesService {
   }
 
   async findAll(query: PropertyQueryDto) {
-    const { filter, sort, skip, limit } = buildQuery(query, {
+    const { filter, sort, skip, limit } = this.buildListQuery(query);
+    filter.status = 'active';
+    const result = await this.queryProperties(
+      filter,
+      sort,
+      skip,
+      limit,
+      query,
+    );
+    result.data = result.data.map((property) =>
+      this.toPublicProperty(property),
+    );
+    return result;
+  }
+
+  async findMyProperties(query: PropertyQueryDto, ownerId: string) {
+    this.assertValidId(ownerId);
+    const { filter, sort, skip, limit } = this.buildListQuery(query);
+    filter.owner = new Types.ObjectId(ownerId);
+    const effectiveSort =
+      Object.keys(sort).length > 0 ? sort : { createdAt: -1 as const };
+    return this.queryProperties(
+      filter,
+      effectiveSort,
+      skip,
+      limit,
+      query,
+    );
+  }
+
+  private buildListQuery(query: PropertyQueryDto) {
+    const built = buildQuery(query, {
       searchableFields: ['title', 'description'],
       filterableFields: ['propertyType', 'neighborhood'],
       sortableFields: ['price', 'createdAt', 'title'],
     });
-    filter.status = 'active';
+    const { filter } = built;
 
     if (query.propertyType !== undefined) {
       filter.propertyType = query.propertyType;
@@ -93,6 +131,16 @@ export class PropertiesService {
       }
     }
 
+    return built;
+  }
+
+  private async queryProperties(
+    filter: Record<string, unknown>,
+    sort: Record<string, 1 | -1>,
+    skip: number,
+    limit: number,
+    query: PropertyQueryDto,
+  ) {
     const [data, total] = await Promise.all([
       this.propertyModel
         .find(filter)
@@ -116,7 +164,17 @@ export class PropertiesService {
     if (!property || property.status !== 'active') {
       throw new NotFoundException(`Property ${id} not found`);
     }
-    return property;
+    return this.toPublicProperty(property);
+  }
+
+  private toPublicProperty<T>(property: T): T {
+    const copy = { ...(property as Record<string, unknown>) };
+    delete copy.verificationDocuments;
+    delete copy.verificationRejectionReason;
+    delete copy.verificationReviewedBy;
+    delete copy.verificationReviewedAt;
+    delete copy.hiddenByVerificationRejection;
+    return copy as T;
   }
 
   async update(
@@ -132,6 +190,13 @@ export class PropertiesService {
         key === 'owner' ||
         key === 'status' ||
         key === 'lastConfirmedAt' ||
+        key === 'verificationStatus' ||
+        key === 'verificationDocuments' ||
+        key === 'verificationSubmittedAt' ||
+        key === 'verificationRejectionReason' ||
+        key === 'verificationReviewedBy' ||
+        key === 'verificationReviewedAt' ||
+        key === 'hiddenByVerificationRejection' ||
         key === '_id' ||
         key === 'createdAt' ||
         key === 'updatedAt' ||
@@ -176,6 +241,21 @@ export class PropertiesService {
     }
     property.lastConfirmedAt = new Date();
     property.status = 'active';
+    await property.save();
+    return property.toObject();
+  }
+
+  async markAsRented(id: string, user: RequestUser) {
+    const property = await this.findOwnedOrAdmin(id, user);
+    if (property.status === 'rented') {
+      throw new ConflictException('Property is already rented');
+    }
+    if (property.status === 'hidden') {
+      throw new ConflictException(
+        'Hidden properties must be confirmed before marking as rented',
+      );
+    }
+    property.status = 'rented';
     await property.save();
     return property.toObject();
   }

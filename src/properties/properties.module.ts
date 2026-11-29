@@ -4,6 +4,7 @@ import { CloudinaryModule } from '../cloudinary/cloudinary.module.js';
 import { UsersModule } from '../users/users.module.js';
 import { Property, PropertySchema } from './schemas/property.schema.js';
 import { ListingVerificationService } from './listing-verification.service.js';
+import { OwnershipVerificationService } from './ownership-verification.service.js';
 import { PropertiesController } from './properties.controller.js';
 import { PropertiesService } from './properties.service.js';
 
@@ -14,6 +15,10 @@ import { PropertiesService } from './properties.service.js';
     CloudinaryModule,
   ],
   controllers: [PropertiesController],
-  providers: [PropertiesService, ListingVerificationService],
+  providers: [
+    PropertiesService,
+    ListingVerificationService,
+    OwnershipVerificationService,
+  ],
 })
 export class PropertiesModule {}

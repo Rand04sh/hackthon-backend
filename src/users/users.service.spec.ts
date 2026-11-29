@@ -1,12 +1,15 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { vi } from 'vitest';
 import { getModelToken } from '@nestjs/mongoose';
+import { Types } from 'mongoose';
 import {
   BadRequestException,
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
 import { User } from './schemas/user.schema.js';
+import { Property } from '../properties/schemas/property.schema.js';
+import { AssetCleanupService } from '../cloudinary/asset-cleanup.service.js';
 import { UsersService } from './users.service.js';
 
 const VALID_ID = '64b64c5f2f1a2b3c4d5e6f70';
@@ -21,8 +24,33 @@ describe('UsersService', () => {
     findByIdAndDelete: vi.fn(),
   };
 
+  const propertyModel = {
+    find: vi.fn(),
+    deleteMany: vi.fn(),
+  };
+
+  const assetCleanup = {
+    recordPendingAssets: vi.fn(),
+    deleteAssetsNow: vi.fn(),
+  };
+
+  const mockUserExists = () => {
+    userModel.findById.mockReturnValue({
+      lean: () => Promise.resolve({ _id: VALID_ID }),
+    });
+  };
+
+  const mockNoProperties = () => {
+    propertyModel.find.mockReturnValue({
+      lean: () => Promise.resolve([]),
+    });
+    propertyModel.deleteMany.mockResolvedValue({ deletedCount: 0 });
+  };
+
   beforeEach(async () => {
     vi.clearAllMocks();
+    assetCleanup.recordPendingAssets.mockResolvedValue(undefined);
+    assetCleanup.deleteAssetsNow.mockResolvedValue([]);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -30,6 +58,14 @@ describe('UsersService', () => {
         {
           provide: getModelToken(User.name),
           useValue: userModel,
+        },
+        {
+          provide: getModelToken(Property.name),
+          useValue: propertyModel,
+        },
+        {
+          provide: AssetCleanupService,
+          useValue: assetCleanup,
         },
       ],
     }).compile();
@@ -196,22 +232,137 @@ describe('UsersService', () => {
 
   describe('remove', () => {
     it('throws NotFoundException when the user does not exist', async () => {
-      userModel.findByIdAndDelete.mockReturnValue({
+      userModel.findById.mockReturnValue({
         lean: () => Promise.resolve(null),
       });
 
       await expect(service.remove(VALID_ID)).rejects.toBeInstanceOf(
         NotFoundException,
       );
+      expect(propertyModel.find).not.toHaveBeenCalled();
+      expect(userModel.findByIdAndDelete).not.toHaveBeenCalled();
     });
-    it('deletes an existing user successfully', async () => {
+
+    it('deletes an existing user and their properties', async () => {
+      mockUserExists();
+      mockNoProperties();
       userModel.findByIdAndDelete.mockReturnValue({
         lean: () => Promise.resolve({ _id: VALID_ID }),
       });
 
-      await expect(service.remove(VALID_ID)).resolves.toEqual({
-        deleted: true,
+      const result = await service.remove(VALID_ID);
+
+      expect(propertyModel.find).toHaveBeenCalledWith({
+        owner: expect.any(Types.ObjectId),
       });
+      expect(propertyModel.deleteMany).toHaveBeenCalledWith({
+        owner: expect.any(Types.ObjectId),
+      });
+      expect(userModel.findByIdAndDelete).toHaveBeenCalledWith(VALID_ID);
+      expect(result).toEqual({ deleted: true, failedAssetDeletions: [] });
+    });
+
+    it('collects property images and verification documents as cleanup assets', async () => {
+      mockUserExists();
+      propertyModel.find.mockReturnValue({
+        lean: () =>
+          Promise.resolve([
+            {
+              images: [
+                { url: 'u1', publicId: 'prop/img1' },
+                { url: 'u2', publicId: 'prop/img2' },
+              ],
+              verificationDocuments: [
+                {
+                  publicId: 'verif/doc1',
+                  resourceType: 'raw',
+                },
+                {
+                  publicId: 'verif/doc2',
+                  resourceType: 'image',
+                },
+              ],
+            },
+          ]),
+      });
+      propertyModel.deleteMany.mockResolvedValue({ deletedCount: 1 });
+      userModel.findByIdAndDelete.mockReturnValue({
+        lean: () => Promise.resolve({ _id: VALID_ID }),
+      });
+
+      await service.remove(VALID_ID);
+
+      expect(assetCleanup.recordPendingAssets).toHaveBeenCalledWith([
+        { publicId: 'prop/img1', resourceType: 'image' },
+        { publicId: 'prop/img2', resourceType: 'image' },
+        { publicId: 'verif/doc1', resourceType: 'raw' },
+        { publicId: 'verif/doc2', resourceType: 'image' },
+      ]);
+      expect(assetCleanup.deleteAssetsNow).toHaveBeenCalledWith([
+        { publicId: 'prop/img1', resourceType: 'image' },
+        { publicId: 'prop/img2', resourceType: 'image' },
+        { publicId: 'verif/doc1', resourceType: 'raw' },
+        { publicId: 'verif/doc2', resourceType: 'image' },
+      ]);
+    });
+
+    it('records cleanup assets before deleting properties and the user', async () => {
+      mockUserExists();
+      mockNoProperties();
+      userModel.findByIdAndDelete.mockReturnValue({
+        lean: () => Promise.resolve({ _id: VALID_ID }),
+      });
+
+      await service.remove(VALID_ID);
+
+      const recordOrder =
+        assetCleanup.recordPendingAssets.mock.invocationCallOrder[0];
+      const deleteManyOrder =
+        propertyModel.deleteMany.mock.invocationCallOrder[0];
+      const deleteUserOrder =
+        userModel.findByIdAndDelete.mock.invocationCallOrder[0];
+      expect(recordOrder).toBeLessThan(deleteManyOrder);
+      expect(deleteManyOrder).toBeLessThan(deleteUserOrder);
+    });
+
+    it('returns failed asset deletions reported by the cleanup service', async () => {
+      mockUserExists();
+      mockNoProperties();
+      userModel.findByIdAndDelete.mockReturnValue({
+        lean: () => Promise.resolve({ _id: VALID_ID }),
+      });
+      assetCleanup.deleteAssetsNow.mockResolvedValue(['prop/bad']);
+
+      const result = await service.remove(VALID_ID);
+
+      expect(result).toEqual({
+        deleted: true,
+        failedAssetDeletions: ['prop/bad'],
+      });
+    });
+
+    it('does not touch another user\'s properties', async () => {
+      mockUserExists();
+      mockNoProperties();
+      userModel.findByIdAndDelete.mockReturnValue({
+        lean: () => Promise.resolve({ _id: VALID_ID }),
+      });
+
+      await service.remove(VALID_ID);
+
+      const [filter] = propertyModel.deleteMany.mock.calls[0] as [
+        Record<string, unknown>,
+      ];
+      expect(String((filter.owner as Types.ObjectId).toString())).toBe(
+        VALID_ID,
+      );
+    });
+
+    it('rejects invalid MongoDB ids', async () => {
+      await expect(service.remove('not-an-id')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(propertyModel.find).not.toHaveBeenCalled();
     });
   });
 });

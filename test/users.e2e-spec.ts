@@ -10,7 +10,9 @@ import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { vi } from 'vitest';
 import { JwtAuthGuard } from './../src/auth/guards/jwt-auth.guard.js';
+import { AssetCleanupService } from './../src/cloudinary/asset-cleanup.service.js';
 import { HttpExceptionFilter } from './../src/common/filters/http-exception.filter.js';
+import { Property } from './../src/properties/schemas/property.schema.js';
 import { User } from './../src/users/schemas/user.schema.js';
 import { UsersController } from './../src/users/users.controller.js';
 import { UsersService } from './../src/users/users.service.js';
@@ -25,6 +27,16 @@ const userModelMock = {
   findByIdAndDelete: vi.fn(),
 };
 
+const propertyModelMock = {
+  find: vi.fn(),
+  deleteMany: vi.fn(),
+};
+
+const assetCleanupMock = {
+  recordPendingAssets: vi.fn().mockResolvedValue(undefined),
+  deleteAssetsNow: vi.fn().mockResolvedValue([]),
+};
+
 const leanQuery = (result: unknown) => ({
   select: () => ({ lean: () => Promise.resolve(result) }),
   lean: () => Promise.resolve(result),
@@ -35,6 +47,8 @@ const leanQuery = (result: unknown) => ({
   providers: [
     UsersService,
     { provide: getModelToken(User.name), useValue: userModelMock },
+    { provide: getModelToken(Property.name), useValue: propertyModelMock },
+    { provide: AssetCleanupService, useValue: assetCleanupMock },
   ],
 })
 class UsersTestModule {}
@@ -228,17 +242,25 @@ describe('Users API (e2e)', () => {
   });
 
   describe('DELETE /users/:id', () => {
+    const mockSuccessfulRemoval = (id: string) => {
+      userModelMock.findById.mockReturnValue(leanQuery({ _id: id }));
+      propertyModelMock.find.mockReturnValue(leanQuery([]));
+      propertyModelMock.deleteMany.mockResolvedValue({ deletedCount: 0 });
+      userModelMock.findByIdAndDelete.mockReturnValue(leanQuery({ _id: id }));
+      assetCleanupMock.deleteAssetsNow.mockResolvedValue([]);
+    };
+
     it('allows a user to delete their own account', async () => {
-      userModelMock.findByIdAndDelete.mockReturnValue(
-        leanQuery({ _id: USER_ID }),
-      );
+      mockSuccessfulRemoval(USER_ID);
 
       const res = await request(app.getHttpServer())
         .delete(`/users/${USER_ID}`)
         .set(auth(USER_ID))
         .expect(200);
 
-      expect(res.body).toEqual({ deleted: true });
+      expect(res.body).toEqual({ deleted: true, failedAssetDeletions: [] });
+      expect(propertyModelMock.deleteMany).toHaveBeenCalled();
+      expect(assetCleanupMock.recordPendingAssets).toHaveBeenCalled();
     });
 
     it('forbids deleting another account', async () => {
@@ -248,16 +270,14 @@ describe('Users API (e2e)', () => {
         .expect(403);
     });
     it('allows an admin to delete another account', async () => {
-      userModelMock.findByIdAndDelete.mockReturnValue(
-        leanQuery({ _id: OTHER_ID }),
-      );
+      mockSuccessfulRemoval(OTHER_ID);
 
       const res = await request(app.getHttpServer())
         .delete(`/users/${OTHER_ID}`)
         .set(auth('admin-1', 'admin'))
         .expect(200);
 
-      expect(res.body).toEqual({ deleted: true });
+      expect(res.body).toEqual({ deleted: true, failedAssetDeletions: [] });
     });
     it('rejects deleting with a malformed user ID', async () => {
       await request(app.getHttpServer())
@@ -268,7 +288,7 @@ describe('Users API (e2e)', () => {
       expect(userModelMock.findByIdAndDelete).not.toHaveBeenCalled();
     });
     it('returns 404 when deleting a non-existing user', async () => {
-      userModelMock.findByIdAndDelete.mockReturnValue(leanQuery(null));
+      userModelMock.findById.mockReturnValue(leanQuery(null));
 
       await request(app.getHttpServer())
         .delete(`/users/${OTHER_ID}`)

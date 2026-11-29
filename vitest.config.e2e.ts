@@ -8,8 +8,14 @@ export default defineConfig({
     root: './',
     include: ['**/*.e2e-spec.ts'],
     env: {
+      NODE_ENV: 'test',
       MONGODB_URI: 'mongodb://127.0.0.1:27017/hakathon-test',
       JWT_SECRET: 'test-secret-key-for-hakathon-backend-e2e-tests',
+      // Dummy values: env validation requires them, but CloudinaryService is
+      // overridden with a mock in every integration spec — no real calls.
+      CLOUDINARY_CLOUD_NAME: 'test-cloud',
+      CLOUDINARY_API_KEY: 'test-api-key',
+      CLOUDINARY_API_SECRET: 'test-api-secret',
     },
   },
 });

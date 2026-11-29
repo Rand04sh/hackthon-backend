@@ -1,0 +1,271 @@
+import { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  attachProperty,
+  authHeader,
+  clearDatabase,
+  closeTestApp,
+  createTestApp,
+  JPEG_BUFFER,
+  makeAdmin,
+  propertyFields,
+  seedAndToken,
+  TestContext,
+} from './test-app.js';
+
+describe('Properties API (integration)', () => {
+  let ctx: TestContext;
+  let app: INestApplication;
+
+  beforeAll(async () => {
+    ctx = await createTestApp();
+    app = ctx.app;
+  });
+
+  beforeEach(async () => {
+    await clearDatabase(app);
+  });
+
+  afterAll(async () => {
+    await closeTestApp(ctx);
+  });
+
+  async function createProperty(
+    token: string,
+    overrides: Record<string, string> = {},
+    withImage = false,
+  ) {
+    let req = attachProperty(
+      request(app.getHttpServer()).post('/properties').set(authHeader(token)),
+      propertyFields(overrides),
+    );
+    if (withImage) {
+      req = req.attach('images', JPEG_BUFFER, {
+        filename: 'photo.jpg',
+        contentType: 'image/jpeg',
+      });
+    }
+    return req.expect(201);
+  }
+
+  it('creates a property owned by the JWT user', async () => {
+    const { token, user } = await seedAndToken(app, 'owner@test.dev');
+    const res = await createProperty(token);
+    expect(res.body._id).toEqual(expect.any(String));
+    expect(res.body.status).toBe('active');
+    expect(res.body.verificationStatus).toBe('unsubmitted');
+    expect(String(res.body.owner)).toBe(String(user._id));
+    expect(res.body.images).toEqual([]);
+  });
+
+  it('uploads images through the mocked Cloudinary service', async () => {
+    const { token } = await seedAndToken(app, 'img@test.dev');
+    const res = await createProperty(token, {}, true);
+    expect(res.body.images).toHaveLength(1);
+    expect(res.body.images[0].url).toContain('cloudinary');
+    expect(res.body.images[0].publicId).toBeTruthy();
+    expect(ctx.cloudinary.uploadImage).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects owner/status spoofing in the create body', async () => {
+    const { token } = await seedAndToken(app, 'spoof@test.dev');
+    await attachProperty(
+      request(app.getHttpServer()).post('/properties').set(authHeader(token)),
+      propertyFields({ owner: '64b64c5f2f1a2b3c4d5e6f99', status: 'rented' }),
+    ).expect(400);
+  });
+
+  it('lists only active properties publicly', async () => {
+    const { token } = await seedAndToken(app, 'lister@test.dev');
+    const created = await createProperty(token);
+    const id = created.body._id;
+
+    const before = await request(app.getHttpServer())
+      .get('/properties')
+      .expect(200);
+    expect(before.body.data).toHaveLength(1);
+    expect(before.body.meta.total).toBe(1);
+
+    await request(app.getHttpServer())
+      .patch(`/properties/${id}/rent`)
+      .set(authHeader(token))
+      .expect(200);
+
+    const after = await request(app.getHttpServer())
+      .get('/properties')
+      .expect(200);
+    expect(after.body.data).toHaveLength(0);
+    await request(app.getHttpServer()).get(`/properties/${id}`).expect(404);
+  });
+
+  it('returns a single active property and hides verification internals', async () => {
+    const { token } = await seedAndToken(app, 'viewer@test.dev');
+    const created = await createProperty(token);
+    const res = await request(app.getHttpServer())
+      .get(`/properties/${created.body._id}`)
+      .expect(200);
+    expect(res.body._id).toBe(created.body._id);
+    expect(res.body).not.toHaveProperty('verificationDocuments');
+    expect(res.body).not.toHaveProperty('verificationRejectionReason');
+  });
+
+  it('prevents a non-owner from updating or deleting a property', async () => {
+    const { token: ownerToken } = await seedAndToken(app, 'prop-owner@test.dev');
+    const { token: otherToken } = await seedAndToken(app, 'intruder@test.dev');
+    const created = await createProperty(ownerToken);
+    const id = created.body._id;
+
+    await attachProperty(
+      request(app.getHttpServer()).patch(`/properties/${id}`).set(authHeader(otherToken)),
+      { title: 'مخترق' },
+    ).expect(403);
+    await request(app.getHttpServer())
+      .delete(`/properties/${id}`)
+      .set(authHeader(otherToken))
+      .expect(403);
+
+    const unchanged = await request(app.getHttpServer())
+      .get(`/properties/${id}`)
+      .expect(200);
+    expect(unchanged.body.title).toBe('شقة للإيجار');
+  });
+
+  it('allows the owner to update their property', async () => {
+    const { token } = await seedAndToken(app, 'editor@test.dev');
+    const created = await createProperty(token);
+    const res = await attachProperty(
+      request(app.getHttpServer())
+        .patch(`/properties/${created.body._id}`)
+        .set(authHeader(token)),
+      { title: 'عنوان جديد', price: '60000' },
+    ).expect(200);
+    expect(res.body.title).toBe('عنوان جديد');
+    expect(res.body.price).toBe(60000);
+    expect(res.body.status).toBe('active');
+  });
+
+  it('blocks status changes through the regular PATCH endpoint', async () => {
+    const { token } = await seedAndToken(app, 'statuspatch@test.dev');
+    const created = await createProperty(token);
+    await attachProperty(
+      request(app.getHttpServer())
+        .patch(`/properties/${created.body._id}`)
+        .set(authHeader(token)),
+      { status: 'rented' },
+    ).expect(400);
+  });
+
+  it('applies search, filters and price range', async () => {
+    const { token } = await seedAndToken(app, 'filterer@test.dev');
+    await createProperty(token, {
+      title: 'غرفة في الزقزقانية',
+      neighborhood: 'الزقزقانية',
+      price: '40000',
+    });
+    await createProperty(token, {
+      title: 'شقة في الدعتور',
+      neighborhood: 'الدعتور',
+      propertyType: 'student',
+      price: '90000',
+    });
+
+    const byNeighborhood = await request(app.getHttpServer())
+      .get('/properties')
+      .query({ neighborhood: 'الزقزقانية' })
+      .expect(200);
+    expect(byNeighborhood.body.data).toHaveLength(1);
+    expect(byNeighborhood.body.data[0].neighborhood).toBe('الزقزقانية');
+
+    const byPrice = await request(app.getHttpServer())
+      .get('/properties')
+      .query({ minPrice: 50000, maxPrice: 100000 })
+      .expect(200);
+    expect(byPrice.body.data).toHaveLength(1);
+    expect(byPrice.body.data[0].price).toBe(90000);
+
+    const byType = await request(app.getHttpServer())
+      .get('/properties')
+      .query({ propertyType: 'student' })
+      .expect(200);
+    expect(byType.body.data).toHaveLength(1);
+
+    const bySearch = await request(app.getHttpServer())
+      .get('/properties')
+      .query({ search: 'الدعتور' })
+      .expect(200);
+    expect(bySearch.body.data).toHaveLength(1);
+    expect(bySearch.body.data[0].title).toContain('الدعتور');
+  });
+
+  it('marks a property as rented via PATCH /:id/rent', async () => {
+    const { token } = await seedAndToken(app, 'renter@test.dev');
+    const created = await createProperty(token);
+    const id = created.body._id;
+
+    const res = await request(app.getHttpServer())
+      .patch(`/properties/${id}/rent`)
+      .set(authHeader(token))
+      .expect(200);
+    expect(res.body.status).toBe('rented');
+    expect(res.body.title).toBe('شقة للإيجار');
+
+    await request(app.getHttpServer())
+      .patch(`/properties/${id}/rent`)
+      .set(authHeader(token))
+      .expect(409);
+  });
+
+  it('lets an admin mark a property as rented', async () => {
+    const { token: ownerToken } = await seedAndToken(app, 'rent-owner@test.dev');
+    const adminToken = await makeAdmin(app, 'rent-admin@test.dev');
+    const created = await createProperty(ownerToken);
+    const res = await request(app.getHttpServer())
+      .patch(`/properties/${created.body._id}/rent`)
+      .set(authHeader(adminToken))
+      .expect(200);
+    expect(res.body.status).toBe('rented');
+  });
+
+  it('denies rent to a non-owner non-admin user', async () => {
+    const { token: ownerToken } = await seedAndToken(app, 'rent2-owner@test.dev');
+    const { token: otherToken } = await seedAndToken(app, 'rent2-other@test.dev');
+    const created = await createProperty(ownerToken);
+    await request(app.getHttpServer())
+      .patch(`/properties/${created.body._id}/rent`)
+      .set(authHeader(otherToken))
+      .expect(403);
+  });
+
+  it('returns all statuses in /properties/my for the owner only', async () => {
+    const { token } = await seedAndToken(app, 'myprops@test.dev');
+    const { token: otherToken } = await seedAndToken(app, 'myprops-other@test.dev');
+    const a = await createProperty(token, { title: 'إعلان أول' });
+    await createProperty(token, { title: 'إعلان ثان' });
+    await request(app.getHttpServer())
+      .patch(`/properties/${a.body._id}/rent`)
+      .set(authHeader(token))
+      .expect(200);
+
+    const mine = await request(app.getHttpServer())
+      .get('/properties/my')
+      .set(authHeader(token))
+      .expect(200);
+    expect(mine.body.data).toHaveLength(2);
+    expect(mine.body.data.map((p: { status: string }) => p.status)).toContain('rented');
+
+    const others = await request(app.getHttpServer())
+      .get('/properties/my')
+      .set(authHeader(otherToken))
+      .expect(200);
+    expect(others.body.data).toHaveLength(0);
+  });
+
+  it('rejects regular users from admin verification endpoints', async () => {
+    const { token } = await seedAndToken(app, 'regular@test.dev');
+    await request(app.getHttpServer())
+      .get('/properties/verification/pending')
+      .set(authHeader(token))
+      .expect(403);
+  });
+});

@@ -3,6 +3,7 @@ import { vi } from 'vitest';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { PropertiesController } from './properties.controller.js';
+import { OwnershipVerificationService } from './ownership-verification.service.js';
 import { PropertiesService } from './properties.service.js';
 
 const OWNER_ID = '64b64c5f2f1a2b3c4d5e6f71';
@@ -14,10 +15,20 @@ describe('PropertiesController', () => {
   const propertiesService = {
     create: vi.fn(),
     findAll: vi.fn(),
+    findMyProperties: vi.fn(),
     findOne: vi.fn(),
     update: vi.fn(),
+    markAsRented: vi.fn(),
     confirm: vi.fn(),
     remove: vi.fn(),
+  };
+
+  const ownershipVerification = {
+    submitDocuments: vi.fn(),
+    listPending: vi.fn(),
+    getDocumentUrls: vi.fn(),
+    approve: vi.fn(),
+    reject: vi.fn(),
   };
 
   beforeEach(async () => {
@@ -29,6 +40,10 @@ describe('PropertiesController', () => {
         {
           provide: PropertiesService,
           useValue: propertiesService,
+        },
+        {
+          provide: OwnershipVerificationService,
+          useValue: ownershipVerification,
         },
       ],
     }).compile();
@@ -53,6 +68,29 @@ describe('PropertiesController', () => {
       await controller.create(dto, [], request);
 
       expect(propertiesService.create).toHaveBeenCalledWith(dto, OWNER_ID, []);
+    });
+  });
+
+  describe('findMy', () => {
+    it('is protected by JwtAuthGuard', () => {
+      const guards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        PropertiesController.prototype,
+        'findMy',
+      );
+      expect(guards).toContain(JwtAuthGuard);
+    });
+
+    it('takes the owner id from the JWT user, not from query input', async () => {
+      const query = { page: 1, limit: 10, owner: 'attacker-id' } as never;
+      const request = { user: { id: OWNER_ID, role: 'user' } };
+
+      await controller.findMy(query, request);
+
+      expect(propertiesService.findMyProperties).toHaveBeenCalledWith(
+        query,
+        OWNER_ID,
+      );
     });
   });
 
@@ -81,6 +119,28 @@ describe('PropertiesController', () => {
     });
   });
 
+  describe('markAsRented', () => {
+    it('is protected by JwtAuthGuard', () => {
+      const guards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        PropertiesController.prototype,
+        'markAsRented',
+      );
+      expect(guards).toContain(JwtAuthGuard);
+    });
+
+    it('passes the id and authenticated user to the service', async () => {
+      const request = { user: { id: OWNER_ID, role: 'user' } };
+
+      await controller.markAsRented(VALID_ID, request);
+
+      expect(propertiesService.markAsRented).toHaveBeenCalledWith(
+        VALID_ID,
+        request.user,
+      );
+    });
+  });
+
   describe('confirm', () => {
     it('is protected by JwtAuthGuard', () => {
       const guards = Reflect.getMetadata(
@@ -99,6 +159,79 @@ describe('PropertiesController', () => {
       expect(propertiesService.confirm).toHaveBeenCalledWith(
         VALID_ID,
         request.user,
+      );
+    });
+  });
+
+  describe('verification endpoints', () => {
+    const request = { user: { id: OWNER_ID, role: 'user' } };
+    const adminRequest = { user: { id: 'admin-id', role: 'admin' } };
+
+    it.each([
+      'submitVerificationDocuments',
+      'listPendingVerifications',
+      'getVerificationDocuments',
+      'approveVerification',
+      'rejectVerification',
+    ] as const)('%s is protected by JwtAuthGuard', (method) => {
+      const guards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        PropertiesController.prototype,
+        method,
+      );
+      expect(guards).toContain(JwtAuthGuard);
+    });
+
+    it('submitVerificationDocuments passes id, files and JWT user', async () => {
+      const files = [{ buffer: Buffer.from('x') }] as never;
+
+      await controller.submitVerificationDocuments(VALID_ID, files, request);
+
+      expect(ownershipVerification.submitDocuments).toHaveBeenCalledWith(
+        VALID_ID,
+        request.user,
+        files,
+      );
+    });
+
+    it('listPendingVerifications passes query and JWT user', async () => {
+      const query = { page: 1, limit: 10 } as never;
+
+      await controller.listPendingVerifications(query, adminRequest);
+
+      expect(ownershipVerification.listPending).toHaveBeenCalledWith(
+        query,
+        adminRequest.user,
+      );
+    });
+
+    it('getVerificationDocuments passes propertyId and JWT user', async () => {
+      await controller.getVerificationDocuments(VALID_ID, adminRequest);
+
+      expect(ownershipVerification.getDocumentUrls).toHaveBeenCalledWith(
+        VALID_ID,
+        adminRequest.user,
+      );
+    });
+
+    it('approveVerification passes propertyId and JWT user', async () => {
+      await controller.approveVerification(VALID_ID, adminRequest);
+
+      expect(ownershipVerification.approve).toHaveBeenCalledWith(
+        VALID_ID,
+        adminRequest.user,
+      );
+    });
+
+    it('rejectVerification passes propertyId, reason and JWT user', async () => {
+      const dto = { reason: 'blurry' };
+
+      await controller.rejectVerification(VALID_ID, dto, adminRequest);
+
+      expect(ownershipVerification.reject).toHaveBeenCalledWith(
+        VALID_ID,
+        adminRequest.user,
+        'blurry',
       );
     });
   });

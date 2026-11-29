@@ -285,6 +285,34 @@ describe('PropertiesService', () => {
       expect(filter).toEqual({ status: 'active' });
     });
 
+    it('strips verification internals from public list results', async () => {
+      const chain = queryChain();
+      chain.lean.mockResolvedValue([
+        {
+          _id: VALID_ID,
+          status: 'active',
+          verificationStatus: 'approved',
+          verificationDocuments: [{ publicId: 'secret-doc' }],
+          verificationRejectionReason: 'admin note',
+          verificationReviewedBy: OTHER_ID,
+          verificationReviewedAt: new Date(),
+          hiddenByVerificationRejection: true,
+        },
+      ]);
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(1);
+
+      const result = await service.findAll({ page: 1, limit: 10 } as never);
+
+      const item = result.data[0] as Record<string, unknown>;
+      expect(item.verificationStatus).toBe('approved');
+      expect(item).not.toHaveProperty('verificationDocuments');
+      expect(item).not.toHaveProperty('verificationRejectionReason');
+      expect(item).not.toHaveProperty('verificationReviewedBy');
+      expect(item).not.toHaveProperty('verificationReviewedAt');
+      expect(item).not.toHaveProperty('hiddenByVerificationRejection');
+    });
+
     it('populates only the owner name, not sensitive fields', async () => {
       const chain = queryChain();
       propertyModel.find.mockReturnValue(chain);
@@ -318,6 +346,148 @@ describe('PropertiesService', () => {
         }),
       );
       expect(chain.sort).toHaveBeenCalledWith({ price: -1 });
+    });
+  });
+
+  describe('findMyProperties', () => {
+    it('returns only properties owned by the given user, with no status filter', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(3);
+
+      const result = await service.findMyProperties(
+        { page: 1, limit: 10 } as never,
+        OWNER_ID,
+      );
+
+      expect(propertyModel.find).toHaveBeenCalledWith({
+        owner: expect.any(Types.ObjectId),
+      });
+      const filter = propertyModel.find.mock.calls[0][0] as Record<
+        string,
+        unknown
+      >;
+      expect(String(filter.owner)).toBe(OWNER_ID);
+      expect(filter).not.toHaveProperty('status');
+      expect(result.meta).toEqual({
+        page: 1,
+        limit: 10,
+        total: 3,
+        totalPages: 1,
+      });
+    });
+
+    it('scopes results to a different owner when a different user asks', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findMyProperties({ page: 1, limit: 10 } as never, OTHER_ID);
+
+      const filter = propertyModel.find.mock.calls[0][0] as Record<
+        string,
+        unknown
+      >;
+      expect(String(filter.owner)).toBe(OTHER_ID);
+    });
+
+    it('sorts by newest first by default', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findMyProperties({ page: 1, limit: 10 } as never, OWNER_ID);
+
+      expect(chain.sort).toHaveBeenCalledWith({ createdAt: -1 });
+    });
+
+    it('honours explicit sort and property filters', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findMyProperties(
+        {
+          page: 1,
+          limit: 10,
+          propertyType: 'family',
+          neighborhood: 'الدعتور',
+          minPrice: 1000,
+          maxPrice: 9000,
+          sortBy: 'price',
+          sortOrder: 'asc',
+        } as never,
+        OWNER_ID,
+      );
+
+      expect(propertyModel.find).toHaveBeenCalledWith({
+        propertyType: 'family',
+        neighborhood: 'الدعتور',
+        price: { $gte: 1000, $lte: 9000 },
+        owner: expect.any(Types.ObjectId),
+      });
+      expect(chain.sort).toHaveBeenCalledWith({ price: 1 });
+    });
+
+    it('paginates using page and limit', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(25);
+
+      const result = await service.findMyProperties(
+        { page: 3, limit: 10 } as never,
+        OWNER_ID,
+      );
+
+      expect(chain.skip).toHaveBeenCalledWith(20);
+      expect(chain.limit).toHaveBeenCalledWith(10);
+      expect(result.meta).toEqual({
+        page: 3,
+        limit: 10,
+        total: 25,
+        totalPages: 3,
+      });
+    });
+
+    it('populates only the owner name', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findMyProperties({ page: 1, limit: 10 } as never, OWNER_ID);
+
+      expect(chain.populate).toHaveBeenCalledWith('owner', 'name');
+    });
+
+    it('keeps verification details visible to the owner in findMyProperties', async () => {
+      const chain = queryChain();
+      chain.lean.mockResolvedValue([
+        {
+          _id: VALID_ID,
+          status: 'hidden',
+          verificationStatus: 'rejected',
+          verificationRejectionReason: 'blurry scan',
+          verificationDocuments: [{ publicId: 'own-doc' }],
+        },
+      ]);
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(1);
+
+      const result = await service.findMyProperties(
+        { page: 1, limit: 10 } as never,
+        OWNER_ID,
+      );
+
+      const item = result.data[0] as Record<string, unknown>;
+      expect(item.verificationStatus).toBe('rejected');
+      expect(item.verificationRejectionReason).toBe('blurry scan');
+    });
+
+    it('rejects an invalid owner id', async () => {
+      await expect(
+        service.findMyProperties({ page: 1, limit: 10 } as never, 'bad-id'),
+      ).rejects.toThrow(BadRequestException);
+      expect(propertyModel.find).not.toHaveBeenCalled();
     });
   });
 
@@ -360,6 +530,29 @@ describe('PropertiesService', () => {
       await expect(service.findOne(VALID_ID)).rejects.toThrow(
         NotFoundException,
       );
+    });
+
+    it('strips verification internals from the public single-property response', async () => {
+      mockFindByIdLean({
+        _id: VALID_ID,
+        status: 'active',
+        verificationDocuments: [{ publicId: 'secret-doc' }],
+        verificationRejectionReason: 'admin note',
+        verificationReviewedBy: OTHER_ID,
+        verificationReviewedAt: new Date(),
+        hiddenByVerificationRejection: true,
+      });
+
+      const result = (await service.findOne(VALID_ID)) as Record<
+        string,
+        unknown
+      >;
+
+      expect(result).not.toHaveProperty('verificationDocuments');
+      expect(result).not.toHaveProperty('verificationRejectionReason');
+      expect(result).not.toHaveProperty('verificationReviewedBy');
+      expect(result).not.toHaveProperty('verificationReviewedAt');
+      expect(result).not.toHaveProperty('hiddenByVerificationRejection');
     });
 
     it('populates only the owner name', async () => {
@@ -435,6 +628,35 @@ describe('PropertiesService', () => {
       );
     });
 
+    it('ignores client attempts to forge verification fields', async () => {
+      const doc = buildDoc(OWNER_ID);
+      propertyModel.findById.mockResolvedValue(doc);
+
+      const maliciousDto = {
+        title: 'New title',
+        verificationStatus: 'approved',
+        verificationDocuments: [{ publicId: 'fake' }],
+        verificationReviewedBy: OTHER_ID,
+      } as never;
+
+      await service.update(VALID_ID, maliciousDto, ownerUser);
+
+      expect(doc.set).toHaveBeenCalledWith('title', 'New title');
+      expect(doc.set).toHaveBeenCalledTimes(1);
+      expect(doc.set).not.toHaveBeenCalledWith(
+        'verificationStatus',
+        expect.anything(),
+      );
+      expect(doc.set).not.toHaveBeenCalledWith(
+        'verificationDocuments',
+        expect.anything(),
+      );
+      expect(doc.set).not.toHaveBeenCalledWith(
+        'verificationReviewedBy',
+        expect.anything(),
+      );
+    });
+
     it('lets an admin update any property', async () => {
       propertyModel.findById.mockResolvedValue(buildDoc(OWNER_ID));
 
@@ -452,6 +674,86 @@ describe('PropertiesService', () => {
           role: ROLES.USER,
         }),
       ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  describe('markAsRented', () => {
+    const ownerUser = { id: OWNER_ID, role: ROLES.USER };
+    const adminUser = { id: OTHER_ID, role: ROLES.ADMIN };
+
+    const buildDoc = (status: string) => ({
+      owner: new Types.ObjectId(OWNER_ID),
+      status,
+      save: vi.fn().mockResolvedValue(undefined),
+      toObject: vi.fn().mockReturnValue({ _id: VALID_ID, status: 'rented' }),
+      set: vi.fn(),
+      deleteOne: vi.fn(),
+    });
+
+    it('marks an active property as rented', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.markAsRented(VALID_ID, ownerUser);
+
+      expect(doc.status).toBe('rented');
+      expect(doc.save).toHaveBeenCalledTimes(1);
+      expect(doc.set).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin mark any active property as rented', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.markAsRented(VALID_ID, adminUser);
+
+      expect(doc.status).toBe('rented');
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects an already rented property with Conflict', async () => {
+      const doc = buildDoc('rented');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await expect(service.markAsRented(VALID_ID, ownerUser)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(doc.save).not.toHaveBeenCalled();
+      expect(doc.status).toBe('rented');
+    });
+
+    it('rejects a hidden property with Conflict', async () => {
+      const doc = buildDoc('hidden');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await expect(service.markAsRented(VALID_ID, ownerUser)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(doc.save).not.toHaveBeenCalled();
+      expect(doc.status).toBe('hidden');
+    });
+
+    it('throws NotFoundException when the property does not exist', async () => {
+      propertyModel.findById.mockResolvedValue(null);
+
+      await expect(service.markAsRented(VALID_ID, ownerUser)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('forbids a non-owner non-admin', async () => {
+      propertyModel.findById.mockResolvedValue(buildDoc('active'));
+
+      await expect(
+        service.markAsRented(VALID_ID, { id: OTHER_ID, role: ROLES.USER }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('throws BadRequestException for an invalid id', async () => {
+      await expect(
+        service.markAsRented('not-an-id', ownerUser),
+      ).rejects.toThrow(BadRequestException);
+      expect(propertyModel.findById).not.toHaveBeenCalled();
     });
   });
 

@@ -16,6 +16,23 @@ export type PropertyStatus = (typeof PROPERTY_STATUSES)[number];
 export const PROPERTY_CURRENCIES = ['SYP'] as const;
 export type PropertyCurrency = (typeof PROPERTY_CURRENCIES)[number];
 
+export const VERIFICATION_STATUSES = [
+  'unsubmitted',
+  'pending',
+  'approved',
+  'rejected',
+] as const;
+export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
+
+export interface VerificationDocument {
+  publicId: string;
+  resourceType: string;
+  format?: string;
+  fileName?: string;
+  mimeType?: string;
+  uploadedAt: Date;
+}
+
 export interface PropertyImage {
   url: string;
   publicId: string;
@@ -69,6 +86,43 @@ export class Property {
 
   @Prop({ default: Date.now })
   lastConfirmedAt: Date;
+
+  @Prop({
+    type: String,
+    enum: VERIFICATION_STATUSES,
+    default: 'unsubmitted',
+  })
+  verificationStatus: VerificationStatus;
+
+  @Prop({
+    type: [
+      {
+        publicId: { type: String, required: true },
+        resourceType: { type: String, required: true },
+        format: { type: String },
+        fileName: { type: String },
+        mimeType: { type: String },
+        uploadedAt: { type: Date, default: Date.now },
+      },
+    ],
+    default: [],
+  })
+  verificationDocuments: VerificationDocument[];
+
+  @Prop({ type: Date })
+  verificationSubmittedAt?: Date;
+
+  @Prop({ type: String })
+  verificationRejectionReason?: string;
+
+  @Prop({ type: Types.ObjectId, ref: User.name })
+  verificationReviewedBy?: Types.ObjectId;
+
+  @Prop({ type: Date })
+  verificationReviewedAt?: Date;
+
+  @Prop({ type: Boolean, default: false })
+  hiddenByVerificationRejection: boolean;
 }
 
 export const PropertySchema = SchemaFactory.createForClass(Property);
