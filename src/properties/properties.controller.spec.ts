@@ -20,6 +20,7 @@ describe('PropertiesController', () => {
     update: vi.fn(),
     markAsRented: vi.fn(),
     confirm: vi.fn(),
+    unhide: vi.fn(),
     remove: vi.fn(),
   };
 
@@ -157,6 +158,28 @@ describe('PropertiesController', () => {
       await controller.confirm(VALID_ID, request);
 
       expect(propertiesService.confirm).toHaveBeenCalledWith(
+        VALID_ID,
+        request.user,
+      );
+    });
+  });
+
+  describe('unhide', () => {
+    it('is protected by JwtAuthGuard', () => {
+      const guards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        PropertiesController.prototype,
+        'unhide',
+      );
+      expect(guards).toContain(JwtAuthGuard);
+    });
+
+    it('passes the id and authenticated user to the service', async () => {
+      const request = { user: { id: 'admin-id', role: 'admin' } };
+
+      await controller.unhide(VALID_ID, request);
+
+      expect(propertiesService.unhide).toHaveBeenCalledWith(
         VALID_ID,
         request.user,
       );

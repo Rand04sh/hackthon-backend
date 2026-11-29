@@ -182,6 +182,27 @@ describe('OwnershipVerificationService', () => {
       ).rejects.toThrow(ConflictException);
     });
 
+    it('rejects an empty file list with 400 and changes nothing', async () => {
+      const doc = buildDoc();
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await expect(
+        service.submitDocuments(VALID_ID, ownerUser, []),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service.submitDocuments(
+          VALID_ID,
+          ownerUser,
+          undefined as unknown as Express.Multer.File[],
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(cloudinaryService.uploadPrivateDocument).not.toHaveBeenCalled();
+      expect(doc.save).not.toHaveBeenCalled();
+      expect(doc.verificationStatus).toBe('unsubmitted');
+      expect(doc.verificationDocuments).toHaveLength(0);
+    });
+
     it('rejects files with invalid content before reaching Cloudinary', async () => {
       propertyModel.findById.mockResolvedValue(buildDoc());
 
@@ -283,7 +304,10 @@ describe('OwnershipVerificationService', () => {
       );
 
       expect(propertyModel.find).toHaveBeenCalledWith(
-        expect.objectContaining({ verificationStatus: 'pending' }),
+        expect.objectContaining({
+          verificationStatus: 'pending',
+          deletedAt: null,
+        }),
       );
       expect(chain.populate).toHaveBeenCalledWith('owner', 'name');
       expect(chain.sort).toHaveBeenCalledWith({ verificationSubmittedAt: 1 });
@@ -343,6 +367,21 @@ describe('OwnershipVerificationService', () => {
       await expect(
         service.getDocumentUrls(VALID_ID, adminUser),
       ).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException for a soft-deleted property', async () => {
+      propertyModel.findById.mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          _id: VALID_ID,
+          deletedAt: new Date(),
+          verificationDocuments: [],
+        }),
+      });
+
+      await expect(
+        service.getDocumentUrls(VALID_ID, adminUser),
+      ).rejects.toThrow(NotFoundException);
+      expect(cloudinaryService.getSignedDocumentUrl).not.toHaveBeenCalled();
     });
   });
 
@@ -410,6 +449,19 @@ describe('OwnershipVerificationService', () => {
         ConflictException,
       );
     });
+
+    it('rejects approval for a soft-deleted property', async () => {
+      propertyModel.findById.mockResolvedValue(
+        buildDoc({
+          verificationStatus: 'pending',
+          deletedAt: new Date(),
+        }),
+      );
+
+      await expect(service.approve(VALID_ID, adminUser)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
   });
 
   describe('reject', () => {
@@ -441,6 +493,37 @@ describe('OwnershipVerificationService', () => {
       expect(doc.save).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a cron-hidden listing hidden without setting the rejection flag', async () => {
+      const doc = buildDoc({
+        verificationStatus: 'pending',
+        status: 'hidden',
+        hiddenByVerificationRejection: false,
+      });
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.reject(VALID_ID, adminUser, 'insufficient proof');
+
+      expect(doc.verificationStatus).toBe('rejected');
+      expect(doc.status).toBe('hidden');
+      expect(doc.hiddenByVerificationRejection).toBe(false);
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves the rejection flag when rejecting an already rejection-hidden listing', async () => {
+      const doc = buildDoc({
+        verificationStatus: 'pending',
+        status: 'hidden',
+        hiddenByVerificationRejection: true,
+      });
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.reject(VALID_ID, adminUser, 'still unclear');
+
+      expect(doc.verificationStatus).toBe('rejected');
+      expect(doc.status).toBe('hidden');
+      expect(doc.hiddenByVerificationRejection).toBe(true);
+    });
+
     it('does not hide a rented listing on reject', async () => {
       const doc = buildDoc({
         verificationStatus: 'pending',
@@ -463,6 +546,19 @@ describe('OwnershipVerificationService', () => {
       await expect(
         service.reject(VALID_ID, adminUser, 'reason'),
       ).rejects.toThrow(ConflictException);
+    });
+
+    it('rejects review for a soft-deleted property', async () => {
+      propertyModel.findById.mockResolvedValue(
+        buildDoc({
+          verificationStatus: 'pending',
+          deletedAt: new Date(),
+        }),
+      );
+
+      await expect(
+        service.reject(VALID_ID, adminUser, 'reason'),
+      ).rejects.toThrow(NotFoundException);
     });
   });
 });

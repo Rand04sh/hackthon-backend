@@ -64,6 +64,7 @@ export class PropertiesService {
     delete data.verificationReviewedBy;
     delete data.verificationReviewedAt;
     delete data.hiddenByVerificationRejection;
+    delete data.hiddenByReport;
     delete data.deletedAt;
     data.owner = new Types.ObjectId(ownerId);
     data.images = images;
@@ -172,7 +173,7 @@ export class PropertiesService {
   async findExisting(id: string) {
     this.assertValidId(id);
     const property = await this.propertyModel.findById(id).lean();
-    if (!property) {
+    if (!property || property.deletedAt) {
       throw new NotFoundException(`Property ${id} not found`);
     }
     return this.toPublicProperty(property);
@@ -185,6 +186,7 @@ export class PropertiesService {
     delete copy.verificationReviewedBy;
     delete copy.verificationReviewedAt;
     delete copy.hiddenByVerificationRejection;
+    delete copy.hiddenByReport;
     return copy as T;
   }
 
@@ -211,6 +213,7 @@ export class PropertiesService {
         key === 'verificationReviewedBy' ||
         key === 'verificationReviewedAt' ||
         key === 'hiddenByVerificationRejection' ||
+        key === 'hiddenByReport' ||
         key === 'deletedAt' ||
         key === '_id' ||
         key === 'createdAt' ||
@@ -257,6 +260,11 @@ export class PropertiesService {
     if (property.status === 'rented') {
       throw new ConflictException('Cannot confirm a rented property');
     }
+    if (property.hiddenByReport) {
+      throw new ConflictException(
+        'Property is hidden by an admin report decision',
+      );
+    }
     property.lastConfirmedAt = new Date();
     property.status = 'active';
     await property.save();
@@ -277,6 +285,40 @@ export class PropertiesService {
       );
     }
     property.status = 'rented';
+    await property.save();
+    return property.toObject();
+  }
+
+  async hideAsAdmin(id: string, markAsReportHidden = false) {
+    this.assertValidId(id);
+    const property = await this.propertyModel.findById(id);
+    if (!property || property.deletedAt) {
+      throw new NotFoundException(`Property ${id} not found`);
+    }
+    if (property.status === 'active') {
+      property.status = 'hidden';
+      if (markAsReportHidden) {
+        property.hiddenByReport = true;
+      }
+      await property.save();
+    }
+    return property.toObject();
+  }
+
+  async unhide(id: string, user: RequestUser) {
+    this.assertValidId(id);
+    if (user.role !== ROLES.ADMIN) {
+      throw new ForbiddenException('Only admins can unhide properties');
+    }
+    const property = await this.propertyModel.findById(id);
+    if (!property || property.deletedAt) {
+      throw new NotFoundException(`Property ${id} not found`);
+    }
+    if (property.status !== 'hidden' || property.hiddenByReport !== true) {
+      throw new ConflictException('Property was not hidden by a report');
+    }
+    property.status = 'active';
+    property.hiddenByReport = false;
     await property.save();
     return property.toObject();
   }

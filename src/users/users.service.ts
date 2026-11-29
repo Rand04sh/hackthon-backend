@@ -138,13 +138,16 @@ async findAll(query: PaginationQueryDto = {} as PaginationQueryDto) {
 
     const ownerId = new Types.ObjectId(id);
     const properties = await this.propertyModel
-      .find({ owner: ownerId })
+      .find({ owner: ownerId, deletedAt: null })
       .lean();
 
     const assets = this.collectCloudinaryAssets(properties);
 
     await this.assetCleanup.recordPendingAssets(assets);
-    await this.propertyModel.deleteMany({ owner: ownerId });
+    await this.propertyModel.updateMany(
+      { owner: ownerId, deletedAt: null },
+      { $set: { deletedAt: new Date() } },
+    );
 
     user.name = 'Deleted user';
     user.email = `deleted-${id}@deleted.local`;

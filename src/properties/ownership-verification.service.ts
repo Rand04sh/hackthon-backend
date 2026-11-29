@@ -45,6 +45,9 @@ export class OwnershipVerificationService {
     files: Express.Multer.File[],
   ) {
     const property = await this.findOwnedProperty(propertyId, user);
+    if (!files?.length) {
+      throw new BadRequestException('At least one document is required');
+    }
     if (
       property.verificationStatus !== 'unsubmitted' &&
       property.verificationStatus !== 'rejected'
@@ -81,6 +84,7 @@ export class OwnershipVerificationService {
       sortableFields: ['verificationSubmittedAt', 'createdAt'],
     });
     filter.verificationStatus = 'pending';
+    filter.deletedAt = null;
     if (Object.keys(sort).length === 0) {
       sort.verificationSubmittedAt = 1;
     }
@@ -103,7 +107,7 @@ export class OwnershipVerificationService {
     this.assertAdmin(user);
     this.assertValidId(propertyId);
     const property = await this.propertyModel.findById(propertyId).lean();
-    if (!property) {
+    if (!property || property.deletedAt) {
       throw new NotFoundException(`Property ${propertyId} not found`);
     }
     const documents = property.verificationDocuments ?? [];
@@ -148,7 +152,7 @@ export class OwnershipVerificationService {
     property.verificationRejectionReason = reason.trim();
     property.verificationReviewedBy = new Types.ObjectId(user.id);
     property.verificationReviewedAt = new Date();
-    if (property.status !== 'rented') {
+    if (property.status === 'active') {
       property.status = 'hidden';
       property.hiddenByVerificationRejection = true;
     }
@@ -226,7 +230,7 @@ export class OwnershipVerificationService {
   private async findPropertyOrThrow(id: string): Promise<PropertyDocument> {
     this.assertValidId(id);
     const property = await this.propertyModel.findById(id);
-    if (!property) {
+    if (!property || property.deletedAt) {
       throw new NotFoundException(`Property ${id} not found`);
     }
     return property;

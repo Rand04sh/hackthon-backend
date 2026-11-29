@@ -266,6 +266,19 @@ export class PropertiesController {
     return this.propertiesService.confirm(id, request.user);
   }
 
+  @Post(':id/unhide')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Restore a report-hidden property to active (admin only)',
+  })
+  unhide(
+    @Param('id') id: string,
+    @Req() request: { user: { id: string; role: string } },
+  ) {
+    return this.propertiesService.unhide(id, request.user);
+  }
+
   @Patch(':id/rent')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth('access-token')

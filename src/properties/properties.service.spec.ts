@@ -589,17 +589,31 @@ describe('PropertiesService', () => {
   });
 
   describe('findExisting', () => {
-    it('returns a property regardless of status or deletion', async () => {
-      const deleted = {
+    it('returns a property regardless of status', async () => {
+      const hidden = {
         _id: VALID_ID,
-        status: 'active',
-        deletedAt: new Date(),
+        status: 'hidden',
+        deletedAt: undefined,
       };
       propertyModel.findById.mockReturnValue({
-        lean: vi.fn().mockResolvedValue(deleted),
+        lean: vi.fn().mockResolvedValue(hidden),
       });
 
-      await expect(service.findExisting(VALID_ID)).resolves.toEqual(deleted);
+      await expect(service.findExisting(VALID_ID)).resolves.toEqual(hidden);
+    });
+
+    it('throws NotFoundException for a soft-deleted property', async () => {
+      propertyModel.findById.mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          _id: VALID_ID,
+          status: 'active',
+          deletedAt: new Date(),
+        }),
+      });
+
+      await expect(service.findExisting(VALID_ID)).rejects.toThrow(
+        NotFoundException,
+      );
     });
 
     it('throws NotFoundException when the property does not exist', async () => {
@@ -962,6 +976,180 @@ describe('PropertiesService', () => {
       );
       expect(doc.save).not.toHaveBeenCalled();
       expect(doc.status).toBe('rented');
+    });
+
+    it('rejects confirming a property hidden by a report', async () => {
+      const doc = { ...buildDoc('hidden'), hiddenByReport: true };
+      propertyModel.findById.mockResolvedValue(doc);
+      const previousConfirmedAt = doc.lastConfirmedAt;
+
+      await expect(service.confirm(VALID_ID, ownerUser)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(doc.save).not.toHaveBeenCalled();
+      expect(doc.status).toBe('hidden');
+      expect(doc.lastConfirmedAt).toBe(previousConfirmedAt);
+    });
+
+    it('still confirms a property hidden by the cron (no report flag)', async () => {
+      const doc = { ...buildDoc('hidden'), hiddenByReport: false };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.confirm(VALID_ID, ownerUser);
+
+      expect(doc.status).toBe('active');
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('still confirms a property hidden by verification rejection', async () => {
+      const doc = {
+        ...buildDoc('hidden'),
+        hiddenByReport: false,
+        hiddenByVerificationRejection: true,
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.confirm(VALID_ID, ownerUser);
+
+      expect(doc.status).toBe('active');
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('hideAsAdmin', () => {
+    const buildDoc = (status: string, extra: Record<string, unknown> = {}) => ({
+      owner: new Types.ObjectId(OWNER_ID),
+      status,
+      deletedAt: undefined as Date | undefined,
+      hiddenByReport: false,
+      save: vi.fn().mockResolvedValue(undefined),
+      toObject: vi.fn().mockReturnValue({ _id: VALID_ID, status }),
+      ...extra,
+    });
+
+    it('hides an active property and sets hiddenByReport when requested', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.hideAsAdmin(VALID_ID, true);
+
+      expect(doc.status).toBe('hidden');
+      expect(doc.hiddenByReport).toBe(true);
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('hides without the flag when not requested', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.hideAsAdmin(VALID_ID);
+
+      expect(doc.status).toBe('hidden');
+      expect(doc.hiddenByReport).toBe(false);
+    });
+
+    it('does not set the flag on an already-hidden property', async () => {
+      const doc = buildDoc('hidden');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.hideAsAdmin(VALID_ID, true);
+
+      expect(doc.hiddenByReport).toBe(false);
+      expect(doc.save).not.toHaveBeenCalled();
+    });
+
+    it('leaves a rented property untouched', async () => {
+      const doc = buildDoc('rented');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.hideAsAdmin(VALID_ID, true);
+
+      expect(doc.status).toBe('rented');
+      expect(doc.hiddenByReport).toBe(false);
+      expect(doc.save).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException for a deleted property', async () => {
+      propertyModel.findById.mockResolvedValue(
+        buildDoc('active', { deletedAt: new Date() }),
+      );
+
+      await expect(service.hideAsAdmin(VALID_ID, true)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+  });
+
+  describe('unhide', () => {
+    const adminUser = { id: OTHER_ID, role: ROLES.ADMIN };
+    const ownerUser = { id: OWNER_ID, role: ROLES.USER };
+
+    const buildDoc = (status: string, extra: Record<string, unknown> = {}) => ({
+      owner: new Types.ObjectId(OWNER_ID),
+      status,
+      deletedAt: undefined as Date | undefined,
+      hiddenByReport: true,
+      save: vi.fn().mockResolvedValue(undefined),
+      toObject: vi.fn().mockReturnValue({ _id: VALID_ID, status: 'active' }),
+      ...extra,
+    });
+
+    it('restores a report-hidden property to active for an admin', async () => {
+      const doc = buildDoc('hidden');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.unhide(VALID_ID, adminUser);
+
+      expect(doc.status).toBe('active');
+      expect(doc.hiddenByReport).toBe(false);
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('forbids the owner and any non-admin', async () => {
+      await expect(service.unhide(VALID_ID, ownerUser)).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(propertyModel.findById).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException for a missing property', async () => {
+      propertyModel.findById.mockResolvedValue(null);
+
+      await expect(service.unhide(VALID_ID, adminUser)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('throws NotFoundException for a deleted property', async () => {
+      propertyModel.findById.mockResolvedValue(
+        buildDoc('hidden', { deletedAt: new Date() }),
+      );
+
+      await expect(service.unhide(VALID_ID, adminUser)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('conflicts when the property was not hidden by a report', async () => {
+      propertyModel.findById.mockResolvedValue(
+        buildDoc('hidden', { hiddenByReport: false }),
+      );
+
+      await expect(service.unhide(VALID_ID, adminUser)).rejects.toThrow(
+        ConflictException,
+      );
+    });
+
+    it('conflicts on an active or rented property', async () => {
+      propertyModel.findById.mockResolvedValue(buildDoc('active'));
+      await expect(service.unhide(VALID_ID, adminUser)).rejects.toThrow(
+        ConflictException,
+      );
+
+      propertyModel.findById.mockResolvedValue(buildDoc('rented'));
+      await expect(service.unhide(VALID_ID, adminUser)).rejects.toThrow(
+        ConflictException,
+      );
     });
   });
 

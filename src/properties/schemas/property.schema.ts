@@ -124,6 +124,9 @@ export class Property {
   @Prop({ type: Boolean, default: false })
   hiddenByVerificationRejection: boolean;
 
+  @Prop({ type: Boolean, default: false })
+  hiddenByReport: boolean;
+
   @Prop()
   deletedAt?: Date;
 }
