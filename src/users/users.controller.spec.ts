@@ -32,7 +32,7 @@ describe('UsersController', () => {
 
   describe('findOne', () => {
     it('allows a user to view their own account', () => {
-      controller.findOne('user-1', {
+      void controller.findOne('user-1', {
         user: normalUser,
       });
 
@@ -48,7 +48,7 @@ describe('UsersController', () => {
     });
 
     it('allows admin to view another account', () => {
-      controller.findOne('user-2', {
+      void controller.findOne('user-2', {
         user: adminUser,
       });
 
@@ -58,13 +58,13 @@ describe('UsersController', () => {
 
   describe('update', () => {
     it('allows a user to update their own account', () => {
-      controller.update('user-1', { name: 'New Name' }, { user: normalUser });
+      void controller.update('user-1', { name: 'New Name' }, { user: normalUser });
 
       expect(usersService.update).toHaveBeenCalled();
     });
 
     it('allows admin to update another account', () => {
-      controller.update(
+      void controller.update(
         'user-2',
         { name: 'Updated Name' },
         { user: adminUser },
@@ -84,7 +84,7 @@ describe('UsersController', () => {
 
   describe('remove', () => {
     it('allows a user to delete their own account', () => {
-      controller.remove('user-1', {
+      void controller.remove('user-1', {
         user: normalUser,
       });
 
@@ -100,7 +100,7 @@ describe('UsersController', () => {
     });
 
     it('allows admin to delete another account', () => {
-      controller.remove('user-2', {
+      void controller.remove('user-2', {
         user: adminUser,
       });
 

@@ -32,10 +32,22 @@ export class HttpExceptionFilter implements ExceptionFilter {
     } else {
       const error =
         exception instanceof Error ? exception : new Error(String(exception));
-      this.logger.error(
-        `${request.method} ${request.url} -> ${error.message}`,
-        error.stack,
-      );
+
+      if (this.isDuplicateKey(error)) {
+        status = HttpStatus.CONFLICT;
+        message = 'Resource already exists';
+      } else if (error.name === 'CastError') {
+        status = HttpStatus.BAD_REQUEST;
+        message = 'Invalid request parameter';
+      } else if (error.name === 'ValidationError') {
+        status = HttpStatus.BAD_REQUEST;
+        message = 'Validation failed';
+      } else {
+        this.logger.error(
+          `${request.method} ${request.url} -> ${error.message}`,
+          error.stack,
+        );
+      }
     }
 
     response.status(status).json({
@@ -44,5 +56,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
       path: request.url,
       message,
     });
+  }
+
+  private isDuplicateKey(error: Error): boolean {
+    return (
+      'code' in error &&
+      (error as { code?: number }).code === 11000
+    );
   }
 }
