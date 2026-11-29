@@ -9,10 +9,13 @@ import {
   IsString,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import {
   HOUSING_TYPES,
   NEIGHBORHOODS,
+  PROPERTY_CURRENCIES,
+  type PropertyCurrency,
 } from '../schemas/property.schema.js';
 
 export class UpdatePropertyDto {
@@ -45,11 +48,12 @@ export class UpdatePropertyDto {
   @Min(0)
   price?: number;
 
-  @ApiPropertyOptional({ example: 'XOF' })
-  @IsOptional()
+  @ApiPropertyOptional({ example: 'SYP', enum: PROPERTY_CURRENCIES })
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
+  @IsIn(PROPERTY_CURRENCIES)
   @MaxLength(10)
-  currency?: string;
+  currency?: PropertyCurrency;
 
   @ApiPropertyOptional({ example: 1 })
   @IsOptional()

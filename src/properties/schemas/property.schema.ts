@@ -13,6 +13,9 @@ export type HousingType = (typeof HOUSING_TYPES)[number];
 export const PROPERTY_STATUSES = ['active', 'hidden', 'rented'] as const;
 export type PropertyStatus = (typeof PROPERTY_STATUSES)[number];
 
+export const PROPERTY_CURRENCIES = ['SYP'] as const;
+export type PropertyCurrency = (typeof PROPERTY_CURRENCIES)[number];
+
 export interface PropertyImage {
   url: string;
   publicId: string;
@@ -35,8 +38,8 @@ export class Property {
   @Prop({ required: true, min: 0 })
   price: number;
 
- @Prop({ default: 'SYP' })
-currency: string;
+ @Prop({ type: String, default: 'SYP', enum: PROPERTY_CURRENCIES })
+ currency: PropertyCurrency;
 
   @Prop({ min: 0 })
   bedrooms?: number;

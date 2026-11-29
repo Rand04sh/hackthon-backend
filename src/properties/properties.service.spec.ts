@@ -203,6 +203,88 @@ describe('PropertiesService', () => {
       );
     });
 
+    it('applies propertyType from a direct query param', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findAll({
+        page: 1,
+        limit: 10,
+        propertyType: 'student',
+      } as never);
+
+      expect(propertyModel.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'active',
+          propertyType: 'student',
+        }),
+      );
+    });
+
+    it('applies neighborhood from a direct query param', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findAll({
+        page: 1,
+        limit: 10,
+        neighborhood: 'الدعتور',
+      } as never);
+
+      expect(propertyModel.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'active',
+          neighborhood: 'الدعتور',
+        }),
+      );
+    });
+
+    it('combines propertyType, neighborhood and price range filters', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findAll({
+        page: 1,
+        limit: 10,
+        propertyType: 'family',
+        neighborhood: 'الزقزقانية',
+        minPrice: 100000,
+        maxPrice: 500000,
+      } as never);
+
+      expect(propertyModel.find).toHaveBeenCalledWith({
+        status: 'active',
+        propertyType: 'family',
+        neighborhood: 'الزقزقانية',
+        price: { $gte: 100000, $lte: 500000 },
+      });
+    });
+
+    it('ignores filter fields outside the whitelist', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findAll({
+        page: 1,
+        limit: 10,
+        filters: {
+          owner: '64b64c5f2f1a2b3c4d5e6f71',
+          status: 'rented',
+          '$where': 'malicious',
+        },
+      } as never);
+
+      const filter = propertyModel.find.mock.calls[0][0] as Record<
+        string,
+        unknown
+      >;
+      expect(filter).toEqual({ status: 'active' });
+    });
+
     it('populates only the owner name, not sensitive fields', async () => {
       const chain = queryChain();
       propertyModel.find.mockReturnValue(chain);
