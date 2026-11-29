@@ -15,5 +15,6 @@ import { PropertiesService } from './properties.service.js';
   ],
   controllers: [PropertiesController],
   providers: [PropertiesService, ListingVerificationService],
+  exports: [PropertiesService],
 })
 export class PropertiesModule {}

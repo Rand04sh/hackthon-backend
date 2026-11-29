@@ -17,6 +17,9 @@ export class User {
 
   @Prop({ enum: ['user', 'admin'], default: 'user' })
   role: string;
+
+  @Prop()
+  deletedAt?: Date;
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);

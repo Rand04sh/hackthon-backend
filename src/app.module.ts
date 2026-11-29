@@ -15,6 +15,7 @@ import { HealthModule } from './health/health.module.js';
 import { PropertiesModule } from './properties/properties.module.js';
 import { UsersModule } from './users/users.module.js';
 import { ContactRequestsModule } from './contact-requests/contact-requests.module.js';
+import { ReviewsModule } from './reviews/reviews.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -45,6 +46,7 @@ ObserveModule.forRoot({
   serviceId: 'hakathon-backend',
 }),
     ContactRequestsModule,
+    ReviewsModule,
 
   ],
   controllers: [AppController],

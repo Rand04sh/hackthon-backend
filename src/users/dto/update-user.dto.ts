@@ -27,4 +27,13 @@ name?: string;
   @MinLength(8)
   @IsByteLength(1, 72)
   password?: string;
+
+  @ApiPropertyOptional({
+    example: 'currentpassword123',
+    description: 'Required when changing password',
+  })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  currentPassword?: string;
 }

@@ -57,6 +57,7 @@ export class PropertiesService {
     delete data.owner;
     delete data.status;
     delete data.lastConfirmedAt;
+    delete data.deletedAt;
     data.owner = new Types.ObjectId(ownerId);
     data.images = images;
     try {
@@ -75,6 +76,7 @@ export class PropertiesService {
       sortableFields: ['price', 'createdAt', 'title'],
     });
     filter.status = 'active';
+    filter.deletedAt = null;
 
     if (query.propertyType !== undefined) {
       filter.propertyType = query.propertyType;
@@ -113,7 +115,16 @@ export class PropertiesService {
       .findById(id)
       .populate('owner', 'name')
       .lean();
-    if (!property || property.status !== 'active') {
+    if (!property || property.status !== 'active' || property.deletedAt) {
+      throw new NotFoundException(`Property ${id} not found`);
+    }
+    return property;
+  }
+
+  async findExisting(id: string) {
+    this.assertValidId(id);
+    const property = await this.propertyModel.findById(id).lean();
+    if (!property) {
       throw new NotFoundException(`Property ${id} not found`);
     }
     return property;
@@ -126,12 +137,16 @@ export class PropertiesService {
     files: Express.Multer.File[] = [],
   ) {
     const property = await this.findOwnedOrAdmin(id, user);
+    if (property.deletedAt) {
+      throw new NotFoundException(`Property ${id} not found`);
+    }
     for (const [key, value] of Object.entries(updatePropertyDto)) {
       if (
         value === undefined ||
         key === 'owner' ||
         key === 'status' ||
         key === 'lastConfirmedAt' ||
+        key === 'deletedAt' ||
         key === '_id' ||
         key === 'createdAt' ||
         key === 'updatedAt' ||
@@ -171,6 +186,9 @@ export class PropertiesService {
 
   async confirm(id: string, user: RequestUser) {
     const property = await this.findOwnedOrAdmin(id, user);
+    if (property.deletedAt) {
+      throw new NotFoundException(`Property ${id} not found`);
+    }
     if (property.status === 'rented') {
       throw new ConflictException('Cannot confirm a rented property');
     }
@@ -182,9 +200,13 @@ export class PropertiesService {
 
   async remove(id: string, user: RequestUser) {
     const property = await this.findOwnedOrAdmin(id, user);
-    const images = property.images ?? [];
-    await property.deleteOne();
-    await this.deleteAssetsQuietly(images);
+    if (property.deletedAt) {
+      return { deleted: true };
+    }
+    await this.propertyModel.findOneAndUpdate(
+      { _id: property._id, deletedAt: null },
+      { $set: { deletedAt: new Date() } },
+    );
     return { deleted: true };
   }
 

@@ -1,11 +1,19 @@
+import { randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import {
+  buildQuery,
+  paginationMeta,
+} from '../common/utils/query.util.js';
+import { comparePassword } from '../common/utils/password.util.js';
+import { PaginationQueryDto } from '../common/dto/pagination-query.dto.js';
 import { CreateUserDto } from './dto/create-user.dto.js';
 import { UpdateUserDto } from './dto/update-user.dto.js';
 import { User, UserDocument } from './schemas/user.schema.js';
@@ -25,11 +33,26 @@ export class UsersService {
   }
 
   
-async findAll() {
-  return this.userModel
-    .find()
-    .select('-password')
-    .lean();
+async findAll(query: PaginationQueryDto = {} as PaginationQueryDto) {
+  const { filter, sort, skip, limit } = buildQuery(query, {
+    searchableFields: ['name', 'email'],
+    filterableFields: ['role'],
+    sortableFields: ['name', 'email', 'createdAt'],
+  });
+  filter.deletedAt = null;
+
+  const [data, total] = await Promise.all([
+    this.userModel
+      .find(filter)
+      .sort(sort)
+      .skip(skip)
+      .limit(limit)
+      .select('-password')
+      .lean(),
+    this.userModel.countDocuments(filter),
+  ]);
+
+  return { data, meta: paginationMeta(total, query) };
 }
 
 
@@ -45,7 +68,7 @@ async findAll() {
   .findById(id)
   .select('-password')
   .lean();
-    if (!user) {
+    if (!user || user.deletedAt) {
       throw new NotFoundException(`User ${id} not found`);
     }
     return user;
@@ -53,13 +76,39 @@ async findAll() {
 
   async update(id: string, updateUserDto: UpdateUserDto) {
     this.assertValidId(id);
-    const user = await this.userModel.findById(id);
+    const wantsPasswordChange = updateUserDto.password !== undefined;
+    const query = this.userModel.findById(id);
+    if (wantsPasswordChange) {
+      query.select('+password');
+    }
+    const user = await query;
     if (!user) {
       throw new NotFoundException(`User ${id} not found`);
     }
+    if (user.deletedAt) {
+      throw new NotFoundException(`User ${id} not found`);
+    }
+
+    if (wantsPasswordChange) {
+      if (!updateUserDto.currentPassword) {
+        throw new BadRequestException(
+          'Current password is required to change your password',
+        );
+      }
+      const matches =
+        user.password &&
+        (await comparePassword(
+          updateUserDto.currentPassword,
+          user.password,
+        ));
+      if (!matches) {
+        throw new UnauthorizedException('Current password is incorrect');
+      }
+    }
+
     try {
       for (const [key, value] of Object.entries(updateUserDto)) {
-        if (value !== undefined) {
+        if (value !== undefined && key !== 'currentPassword') {
           user.set(key, value);
         }
       }
@@ -73,10 +122,18 @@ async findAll() {
 
   async remove(id: string) {
     this.assertValidId(id);
-    const user = await this.userModel.findByIdAndDelete(id).lean();
+    const user = await this.userModel.findById(id);
     if (!user) {
       throw new NotFoundException(`User ${id} not found`);
     }
+    if (user.deletedAt) {
+      return { deleted: true };
+    }
+    user.name = 'Deleted user';
+    user.email = `deleted-${id}@deleted.local`;
+    user.password = randomBytes(32).toString('hex');
+    user.deletedAt = new Date();
+    await user.save();
     return { deleted: true };
   }
 

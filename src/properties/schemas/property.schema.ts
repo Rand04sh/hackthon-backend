@@ -38,8 +38,8 @@ export class Property {
   @Prop({ required: true, min: 0 })
   price: number;
 
- @Prop({ type: String, default: 'SYP', enum: PROPERTY_CURRENCIES })
- currency: PropertyCurrency;
+  @Prop({ type: String, default: 'SYP', enum: PROPERTY_CURRENCIES })
+  currency: PropertyCurrency;
 
   @Prop({ min: 0 })
   bedrooms?: number;
@@ -69,6 +69,9 @@ export class Property {
 
   @Prop({ default: Date.now })
   lastConfirmedAt: Date;
+
+  @Prop()
+  deletedAt?: Date;
 }
 
 export const PropertySchema = SchemaFactory.createForClass(Property);
