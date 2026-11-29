@@ -15,6 +15,7 @@ import {
 import { FilesInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
+  ApiBody,
   ApiConsumes,
   ApiOperation,
   ApiTags,
@@ -28,7 +29,29 @@ import {
 import { CreatePropertyDto } from './dto/create-property.dto.js';
 import { PropertyQueryDto } from './dto/property-query.dto.js';
 import { UpdatePropertyDto } from './dto/update-property.dto.js';
+import {
+  HOUSING_TYPES,
+  NEIGHBORHOODS,
+} from './schemas/property.schema.js';
 import { PropertiesService } from './properties.service.js';
+
+const propertyFormFields = {
+  title: { type: 'string', example: 'سكن طلابي مفروش', maxLength: 200 },
+  description: { type: 'string', example: 'غرفة واسعة مع حمام خاص' },
+  propertyType: { type: 'string', enum: [...HOUSING_TYPES] },
+  neighborhood: { type: 'string', enum: [...NEIGHBORHOODS] },
+  price: { type: 'number', example: 75000, minimum: 0 },
+  currency: { type: 'string', example: 'SYP', default: 'SYP' },
+  bedrooms: { type: 'integer', minimum: 0 },
+  bathrooms: { type: 'integer', minimum: 0 },
+  area: { type: 'number', minimum: 0 },
+};
+
+const imagesFormField = {
+  type: 'array',
+  items: { type: 'string', format: 'binary' },
+  description: 'Up to 10 images, 5 MB each (JPEG, PNG, GIF, WEBP, BMP)',
+};
 
 @ApiTags('properties')
 @Controller('properties')
@@ -45,6 +68,13 @@ export class PropertiesController {
   )
   @ApiConsumes('multipart/form-data')
   @ApiBearerAuth('access-token')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['title', 'propertyType', 'neighborhood', 'price'],
+      properties: { ...propertyFormFields, images: imagesFormField },
+    },
+  })
   @ApiOperation({ summary: 'Create a new property listing' })
   create(
     @Body() createPropertyDto: CreatePropertyDto,
@@ -80,6 +110,20 @@ export class PropertiesController {
   )
   @ApiConsumes('multipart/form-data')
   @ApiBearerAuth('access-token')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        ...propertyFormFields,
+        images: imagesFormField,
+        clearImages: {
+          type: 'boolean',
+          description:
+            'Set to true to remove all images. Ignored when new image files are uploaded.',
+        },
+      },
+    },
+  })
   @ApiOperation({ summary: 'Update a property (owner or admin)' })
   update(
     @Param('id') id: string,

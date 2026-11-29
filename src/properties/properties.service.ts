@@ -76,6 +76,13 @@ export class PropertiesService {
     });
     filter.status = 'active';
 
+    if (query.propertyType !== undefined) {
+      filter.propertyType = query.propertyType;
+    }
+    if (query.neighborhood !== undefined) {
+      filter.neighborhood = query.neighborhood;
+    }
+
     if (query.minPrice !== undefined || query.maxPrice !== undefined) {
       filter.price = {};
       if (query.minPrice !== undefined) {
