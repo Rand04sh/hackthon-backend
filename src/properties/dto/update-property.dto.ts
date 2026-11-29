@@ -1,7 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
-  IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsNumber,
@@ -9,10 +9,13 @@ import {
   IsString,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import {
   HOUSING_TYPES,
   NEIGHBORHOODS,
+  PROPERTY_CURRENCIES,
+  type PropertyCurrency,
 } from '../schemas/property.schema.js';
 
 export class UpdatePropertyDto {
@@ -45,11 +48,12 @@ export class UpdatePropertyDto {
   @Min(0)
   price?: number;
 
-  @ApiPropertyOptional({ example: 'XOF' })
-  @IsOptional()
+  @ApiPropertyOptional({ example: 'SYP', enum: PROPERTY_CURRENCIES })
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
+  @IsIn(PROPERTY_CURRENCIES)
   @MaxLength(10)
-  currency?: string;
+  currency?: PropertyCurrency;
 
   @ApiPropertyOptional({ example: 1 })
   @IsOptional()
@@ -72,9 +76,13 @@ export class UpdatePropertyDto {
   @Min(0)
   area?: number;
 
-  @ApiPropertyOptional({ type: [String] })
+  @ApiPropertyOptional({
+    example: true,
+    description:
+      'Set to true to remove all images. Ignored when new image files are uploaded.',
+  })
   @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
-  images?: string[];
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  clearImages?: boolean;
 }

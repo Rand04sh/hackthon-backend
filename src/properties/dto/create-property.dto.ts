@@ -1,7 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
-  IsArray,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -10,10 +9,13 @@ import {
   IsString,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import {
   HOUSING_TYPES,
   NEIGHBORHOODS,
+  PROPERTY_CURRENCIES,
+  type PropertyCurrency,
 } from '../schemas/property.schema.js';
 
 export class CreatePropertyDto {
@@ -43,11 +45,12 @@ export class CreatePropertyDto {
   @Min(0)
   price: number;
 
-  @ApiPropertyOptional({ example: 'XOF', default: 'XOF' })
-  @IsOptional()
+  @ApiPropertyOptional({ example: 'SYP', default: 'SYP', enum: PROPERTY_CURRENCIES })
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
+  @IsIn(PROPERTY_CURRENCIES)
   @MaxLength(10)
-  currency?: string;
+  currency?: PropertyCurrency;
 
   @ApiPropertyOptional({ example: 1 })
   @IsOptional()
@@ -69,13 +72,4 @@ export class CreatePropertyDto {
   @IsNumber()
   @Min(0)
   area?: number;
-
-  @ApiPropertyOptional({
-    example: ['https://res.cloudinary.com/.../photo1.jpg'],
-    type: [String],
-  })
-  @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
-  images?: string[];
 }
