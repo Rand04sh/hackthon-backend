@@ -3,10 +3,13 @@ import { vi } from 'vitest';
 import { getModelToken } from '@nestjs/mongoose';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { Types } from 'mongoose';
+import { CloudinaryService } from '../cloudinary/cloudinary.service.js';
 import { ROLES } from '../common/constants/roles.constants.js';
 import { UsersService } from '../users/users.service.js';
 import { Property } from './schemas/property.schema.js';
@@ -37,6 +40,11 @@ describe('PropertiesService', () => {
     findOne: vi.fn(),
   };
 
+  const cloudinaryService = {
+    uploadImage: vi.fn(),
+    deleteImage: vi.fn(),
+  };
+
   const queryChain = () => {
     const chain = {
       sort: vi.fn().mockReturnThis(),
@@ -61,6 +69,10 @@ describe('PropertiesService', () => {
         {
           provide: UsersService,
           useValue: usersService,
+        },
+        {
+          provide: CloudinaryService,
+          useValue: cloudinaryService,
         },
       ],
     }).compile();
@@ -422,6 +434,321 @@ describe('PropertiesService', () => {
         BadRequestException,
       );
       expect(propertyModel.findById).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('confirm', () => {
+    const ownerUser = { id: OWNER_ID, role: ROLES.USER };
+    const adminUser = { id: OTHER_ID, role: ROLES.ADMIN };
+
+    const buildDoc = (status: string) => ({
+      owner: new Types.ObjectId(OWNER_ID),
+      status,
+      lastConfirmedAt: new Date('2020-01-01'),
+      save: vi.fn().mockResolvedValue(undefined),
+      toObject: vi.fn().mockReturnValue({ _id: VALID_ID, status: 'active' }),
+      set: vi.fn(),
+      deleteOne: vi.fn(),
+    });
+
+    it('confirms an active property and refreshes lastConfirmedAt', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.confirm(VALID_ID, ownerUser);
+
+      expect(doc.lastConfirmedAt.getTime()).toBeGreaterThan(
+        new Date('2020-01-01').getTime(),
+      );
+      expect(doc.status).toBe('active');
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('brings a hidden property back to active', async () => {
+      const doc = buildDoc('hidden');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.confirm(VALID_ID, ownerUser);
+
+      expect(doc.status).toBe('active');
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets an admin confirm any property', async () => {
+      const doc = buildDoc('hidden');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.confirm(VALID_ID, adminUser);
+
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('throws NotFoundException when the property does not exist', async () => {
+      propertyModel.findById.mockResolvedValue(null);
+
+      await expect(service.confirm(VALID_ID, ownerUser)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('forbids a non-owner non-admin', async () => {
+      propertyModel.findById.mockResolvedValue(buildDoc('active'));
+
+      await expect(
+        service.confirm(VALID_ID, { id: OTHER_ID, role: ROLES.USER }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('rejects confirming a rented property', async () => {
+      const doc = buildDoc('rented');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await expect(service.confirm(VALID_ID, ownerUser)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(doc.save).not.toHaveBeenCalled();
+      expect(doc.status).toBe('rented');
+    });
+  });
+
+  describe('images', () => {
+    // PNG magic bytes: 89 50 4E 47 0D 0A 1A 0A
+    const pngBuffer = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
+    ]);
+    const file = { buffer: pngBuffer } as Express.Multer.File;
+    const fakeFile = { buffer: Buffer.from('not-an-image') } as Express.Multer.File;
+    const uploaded = {
+      secureUrl: 'https://res.cloudinary.com/demo/image/upload/v1/shafaf/properties/1.jpg',
+      publicId: 'shafaf/properties/1',
+    };
+    const ownerUser = { id: OWNER_ID, role: ROLES.USER };
+
+    it('uploads images on create and stores url + publicId', async () => {
+      usersService.findOne.mockResolvedValue({ _id: OWNER_ID });
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      propertyModel.create.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID }),
+      });
+
+      await service.create(createDto, OWNER_ID, [file]);
+
+      expect(cloudinaryService.uploadImage).toHaveBeenCalledWith(file.buffer);
+      expect(propertyModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          images: [
+            { url: uploaded.secureUrl, publicId: uploaded.publicId },
+          ],
+        }),
+      );
+    });
+
+    it('deletes uploaded images when property creation fails', async () => {
+      usersService.findOne.mockResolvedValue({ _id: OWNER_ID });
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: true });
+      propertyModel.create.mockRejectedValue(new Error('db failure'));
+
+      await expect(service.create(createDto, OWNER_ID, [file])).rejects.toThrow(
+        'db failure',
+      );
+      expect(cloudinaryService.deleteImage).toHaveBeenCalledWith(
+        uploaded.publicId,
+      );
+    });
+
+    it('replaces images on update and deletes the old ones after save', async () => {
+      const oldImage = { url: 'old-url', publicId: 'old-id' };
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [oldImage],
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: true });
+
+      await service.update(VALID_ID, {} as never, ownerUser, [file]);
+
+      expect(doc.set).toHaveBeenCalledWith('images', [
+        { url: uploaded.secureUrl, publicId: uploaded.publicId },
+      ]);
+      expect(cloudinaryService.deleteImage).toHaveBeenCalledWith('old-id');
+    });
+
+    it('keeps old images when update has no new files', async () => {
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [{ url: 'u', publicId: 'pid' }],
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.update(VALID_ID, { title: 'x' }, ownerUser);
+
+      expect(cloudinaryService.uploadImage).not.toHaveBeenCalled();
+      expect(cloudinaryService.deleteImage).not.toHaveBeenCalled();
+      expect(doc.set).not.toHaveBeenCalledWith('images', expect.anything());
+    });
+
+    it('rejects files with invalid image content before reaching Cloudinary', async () => {
+      usersService.findOne.mockResolvedValue({ _id: OWNER_ID });
+
+      await expect(
+        service.create(createDto, OWNER_ID, [fakeFile]),
+      ).rejects.toThrow(BadRequestException);
+      expect(cloudinaryService.uploadImage).not.toHaveBeenCalled();
+      expect(propertyModel.create).not.toHaveBeenCalled();
+    });
+
+    it('accepts buffers with valid image signatures', async () => {
+      usersService.findOne.mockResolvedValue({ _id: OWNER_ID });
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      propertyModel.create.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID }),
+      });
+      const jpegFile = {
+        buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]),
+      } as Express.Multer.File;
+
+      await service.create(createDto, OWNER_ID, [jpegFile]);
+
+      expect(cloudinaryService.uploadImage).toHaveBeenCalledWith(
+        jpegFile.buffer,
+      );
+    });
+
+    it('deletes newly uploaded images when update save fails', async () => {
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [{ url: 'old', publicId: 'old-id' }],
+        set: vi.fn(),
+        save: vi.fn().mockRejectedValue(new Error('save failed')),
+        toObject: vi.fn(),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: true });
+
+      await expect(
+        service.update(VALID_ID, {} as never, ownerUser, [file]),
+      ).rejects.toThrow('save failed');
+
+      expect(cloudinaryService.deleteImage).toHaveBeenCalledWith(
+        uploaded.publicId,
+      );
+      expect(cloudinaryService.deleteImage).not.toHaveBeenCalledWith('old-id');
+    });
+
+    it('clears all images when clearImages is true and no files sent', async () => {
+      const oldImages = [{ url: 'old', publicId: 'old-id' }];
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: oldImages,
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID, images: [] }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: true });
+
+      await service.update(
+        VALID_ID,
+        { clearImages: true },
+        ownerUser,
+      );
+
+      expect(doc.set).toHaveBeenCalledWith('images', []);
+      expect(cloudinaryService.uploadImage).not.toHaveBeenCalled();
+      expect(cloudinaryService.deleteImage).toHaveBeenCalledWith('old-id');
+    });
+
+    it('new uploads take precedence over clearImages', async () => {
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [{ url: 'old', publicId: 'old-id' }],
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: true });
+
+      await service.update(
+        VALID_ID,
+        { clearImages: true },
+        ownerUser,
+        [file],
+      );
+
+      expect(doc.set).toHaveBeenCalledWith('images', [
+        { url: uploaded.secureUrl, publicId: uploaded.publicId },
+      ]);
+      expect(cloudinaryService.deleteImage).toHaveBeenCalledWith('old-id');
+      expect(cloudinaryService.deleteImage).not.toHaveBeenCalledWith(
+        uploaded.publicId,
+      );
+    });
+
+    it('does not clear images when clearImages is false', async () => {
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [{ url: 'u', publicId: 'pid' }],
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.update(VALID_ID, { clearImages: false }, ownerUser);
+
+      expect(doc.set).not.toHaveBeenCalledWith('images', expect.anything());
+      expect(cloudinaryService.deleteImage).not.toHaveBeenCalled();
+    });
+
+    it('logs a warning but still succeeds when cleanup deletion fails', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn');
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [{ url: 'u', publicId: 'pid-1' }],
+        deleteOne: vi.fn().mockResolvedValue(undefined),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.deleteImage.mockRejectedValue(new Error('cdn down'));
+
+      const result = await service.remove(VALID_ID, ownerUser);
+
+      expect(result).toEqual({ deleted: true });
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('pid-1'),
+      );
+      warnSpy.mockRestore();
+    });
+
+    it('deletes Cloudinary images when the property is removed', async () => {
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [{ url: 'u', publicId: 'pid-1' }],
+        deleteOne: vi.fn().mockResolvedValue(undefined),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: true });
+
+      await service.remove(VALID_ID, ownerUser);
+
+      expect(doc.deleteOne).toHaveBeenCalledTimes(1);
+      expect(cloudinaryService.deleteImage).toHaveBeenCalledWith('pid-1');
     });
   });
 });

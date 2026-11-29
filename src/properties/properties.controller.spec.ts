@@ -16,6 +16,7 @@ describe('PropertiesController', () => {
     findAll: vi.fn(),
     findOne: vi.fn(),
     update: vi.fn(),
+    confirm: vi.fn(),
     remove: vi.fn(),
   };
 
@@ -49,9 +50,9 @@ describe('PropertiesController', () => {
       const dto = { title: 'test' } as never;
       const request = { user: { id: OWNER_ID, role: 'user' } };
 
-      await controller.create(dto, request);
+      await controller.create(dto, [], request);
 
-      expect(propertiesService.create).toHaveBeenCalledWith(dto, OWNER_ID);
+      expect(propertiesService.create).toHaveBeenCalledWith(dto, OWNER_ID, []);
     });
   });
 
@@ -69,11 +70,34 @@ describe('PropertiesController', () => {
       const dto = { title: 'test' } as never;
       const request = { user: { id: OWNER_ID, role: 'user' } };
 
-      await controller.update(VALID_ID, dto, request);
+      await controller.update(VALID_ID, dto, [], request);
 
       expect(propertiesService.update).toHaveBeenCalledWith(
         VALID_ID,
         dto,
+        request.user,
+        [],
+      );
+    });
+  });
+
+  describe('confirm', () => {
+    it('is protected by JwtAuthGuard', () => {
+      const guards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        PropertiesController.prototype,
+        'confirm',
+      );
+      expect(guards).toContain(JwtAuthGuard);
+    });
+
+    it('passes the id and authenticated user to the service', async () => {
+      const request = { user: { id: OWNER_ID, role: 'user' } };
+
+      await controller.confirm(VALID_ID, request);
+
+      expect(propertiesService.confirm).toHaveBeenCalledWith(
+        VALID_ID,
         request.user,
       );
     });

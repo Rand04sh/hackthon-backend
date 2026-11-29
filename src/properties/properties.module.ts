@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { CloudinaryModule } from '../cloudinary/cloudinary.module.js';
 import { UsersModule } from '../users/users.module.js';
 import { Property, PropertySchema } from './schemas/property.schema.js';
+import { ListingVerificationService } from './listing-verification.service.js';
 import { PropertiesController } from './properties.controller.js';
 import { PropertiesService } from './properties.service.js';
 
@@ -9,8 +11,9 @@ import { PropertiesService } from './properties.service.js';
   imports: [
     MongooseModule.forFeature([{ name: Property.name, schema: PropertySchema }]),
     UsersModule,
+    CloudinaryModule,
   ],
   controllers: [PropertiesController],
-  providers: [PropertiesService],
+  providers: [PropertiesService, ListingVerificationService],
 })
 export class PropertiesModule {}
