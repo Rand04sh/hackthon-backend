@@ -8,19 +8,25 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { AssetCleanupService } from '../cloudinary/asset-cleanup.service.js';
 import {
   buildQuery,
   paginationMeta,
 } from '../common/utils/query.util.js';
 import { comparePassword } from '../common/utils/password.util.js';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto.js';
+import { Property } from '../properties/schemas/property.schema.js';
 import { CreateUserDto } from './dto/create-user.dto.js';
 import { UpdateUserDto } from './dto/update-user.dto.js';
 import { User, UserDocument } from './schemas/user.schema.js';
 
 @Injectable()
 export class UsersService {
-  constructor(@InjectModel(User.name) private userModel: Model<User>) {}
+  constructor(
+    @InjectModel(User.name) private userModel: Model<User>,
+    @InjectModel(Property.name) private propertyModel: Model<Property>,
+    private readonly assetCleanup: AssetCleanupService,
+  ) {}
 
   async create(createUserDto: CreateUserDto) {
     try {
@@ -127,14 +133,47 @@ async findAll(query: PaginationQueryDto = {} as PaginationQueryDto) {
       throw new NotFoundException(`User ${id} not found`);
     }
     if (user.deletedAt) {
-      return { deleted: true };
+      return { deleted: true, failedAssetDeletions: [] };
     }
+
+    const ownerId = new Types.ObjectId(id);
+    const properties = await this.propertyModel
+      .find({ owner: ownerId })
+      .lean();
+
+    const assets = this.collectCloudinaryAssets(properties);
+
+    await this.assetCleanup.recordPendingAssets(assets);
+    await this.propertyModel.deleteMany({ owner: ownerId });
+
     user.name = 'Deleted user';
     user.email = `deleted-${id}@deleted.local`;
     user.password = randomBytes(32).toString('hex');
     user.deletedAt = new Date();
     await user.save();
-    return { deleted: true };
+
+    const failedAssetDeletions = await this.assetCleanup.deleteAssetsNow(
+      assets,
+    );
+    return { deleted: true, failedAssetDeletions };
+  }
+
+  private collectCloudinaryAssets(
+    properties: Pick<Property, 'images' | 'verificationDocuments'>[],
+  ): { publicId: string; resourceType: string }[] {
+    const assets: { publicId: string; resourceType: string }[] = [];
+    for (const property of properties) {
+      for (const image of property.images ?? []) {
+        assets.push({ publicId: image.publicId, resourceType: 'image' });
+      }
+      for (const doc of property.verificationDocuments ?? []) {
+        assets.push({
+          publicId: doc.publicId,
+          resourceType: doc.resourceType,
+        });
+      }
+    }
+    return assets;
   }
 
   private assertValidId(id: string) {

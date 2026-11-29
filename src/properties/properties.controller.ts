@@ -21,6 +21,12 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { PaginationQueryDto } from '../common/dto/pagination-query.dto.js';
+import {
+  documentFileFilter,
+  MAX_DOCUMENT_SIZE_BYTES,
+  MAX_VERIFICATION_DOCUMENTS,
+} from './document-upload.js';
 import {
   imageFileFilter,
   MAX_IMAGE_SIZE_BYTES,
@@ -28,7 +34,9 @@ import {
 } from './image-upload.js';
 import { CreatePropertyDto } from './dto/create-property.dto.js';
 import { PropertyQueryDto } from './dto/property-query.dto.js';
+import { RejectVerificationDto } from './dto/reject-verification.dto.js';
 import { UpdatePropertyDto } from './dto/update-property.dto.js';
+import { OwnershipVerificationService } from './ownership-verification.service.js';
 import {
   HOUSING_TYPES,
   NEIGHBORHOODS,
@@ -56,7 +64,10 @@ const imagesFormField = {
 @ApiTags('properties')
 @Controller('properties')
 export class PropertiesController {
-  constructor(private readonly propertiesService: PropertiesService) {}
+  constructor(
+    private readonly propertiesService: PropertiesService,
+    private readonly ownershipVerification: OwnershipVerificationService,
+  ) {}
 
   @Post()
   @UseGuards(JwtAuthGuard)
@@ -92,6 +103,111 @@ export class PropertiesController {
   @ApiOperation({ summary: 'List properties with search, filters and pagination' })
   findAll(@Query() query: PropertyQueryDto) {
     return this.propertiesService.findAll(query);
+  }
+
+  @Get('my')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'List properties owned by the current user (all statuses)',
+  })
+  findMy(
+    @Query() query: PropertyQueryDto,
+    @Req() request: { user: { id: string; role: string } },
+  ) {
+    return this.propertiesService.findMyProperties(query, request.user.id);
+  }
+
+  @Post(':id/verification-documents')
+  @UseGuards(JwtAuthGuard)
+  @UseInterceptors(
+    FilesInterceptor('documents', MAX_VERIFICATION_DOCUMENTS, {
+      limits: { fileSize: MAX_DOCUMENT_SIZE_BYTES },
+      fileFilter: documentFileFilter,
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBearerAuth('access-token')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['documents'],
+      properties: {
+        documents: {
+          type: 'array',
+          items: { type: 'string', format: 'binary' },
+          description: 'Up to 5 PDF/image files, 10 MB each',
+        },
+      },
+    },
+  })
+  @ApiOperation({
+    summary: 'Submit ownership verification documents (owner only)',
+  })
+  submitVerificationDocuments(
+    @Param('id') id: string,
+    @UploadedFiles() files: Express.Multer.File[] = [],
+    @Req() request: { user: { id: string; role: string } },
+  ) {
+    return this.ownershipVerification.submitDocuments(
+      id,
+      request.user,
+      files,
+    );
+  }
+
+  @Get('verification/pending')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'List pending verification requests (admin only)' })
+  listPendingVerifications(
+    @Query() query: PaginationQueryDto,
+    @Req() request: { user: { id: string; role: string } },
+  ) {
+    return this.ownershipVerification.listPending(query, request.user);
+  }
+
+  @Get('verification/:propertyId/documents')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Get signed URLs for verification documents (admin only)',
+  })
+  getVerificationDocuments(
+    @Param('propertyId') propertyId: string,
+    @Req() request: { user: { id: string; role: string } },
+  ) {
+    return this.ownershipVerification.getDocumentUrls(
+      propertyId,
+      request.user,
+    );
+  }
+
+  @Post('verification/:propertyId/approve')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Approve a verification request (admin only)' })
+  approveVerification(
+    @Param('propertyId') propertyId: string,
+    @Req() request: { user: { id: string; role: string } },
+  ) {
+    return this.ownershipVerification.approve(propertyId, request.user);
+  }
+
+  @Post('verification/:propertyId/reject')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Reject a verification request (admin only)' })
+  rejectVerification(
+    @Param('propertyId') propertyId: string,
+    @Body() dto: RejectVerificationDto,
+    @Req() request: { user: { id: string; role: string } },
+  ) {
+    return this.ownershipVerification.reject(
+      propertyId,
+      request.user,
+      dto.reason,
+    );
   }
 
   @Get(':id')
@@ -148,6 +264,17 @@ export class PropertiesController {
     @Req() request: { user: { id: string; role: string } },
   ) {
     return this.propertiesService.confirm(id, request.user);
+  }
+
+  @Patch(':id/rent')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Mark a property as rented (owner or admin)' })
+  markAsRented(
+    @Param('id') id: string,
+    @Req() request: { user: { id: string; role: string } },
+  ) {
+    return this.propertiesService.markAsRented(id, request.user);
   }
 
   @Delete(':id')
