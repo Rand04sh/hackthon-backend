@@ -65,6 +65,7 @@ describe('ReviewsService', () => {
   const reviewModel = {
     create: vi.fn(),
     find: vi.fn(),
+    findOne: vi.fn(),
     findById: vi.fn(),
     countDocuments: vi.fn(),
     aggregate: vi.fn(),
@@ -112,6 +113,9 @@ describe('ReviewsService', () => {
       });
       reviewModel.create.mockResolvedValue({ _id: REVIEW_ID });
       reviewModel.findById.mockReturnValue(populatedQuery(populatedReview));
+      reviewModel.findOne.mockReturnValue({
+        lean: vi.fn().mockResolvedValue(null),
+      });
     });
 
     it('creates a review derived from the confirmed contact request', async () => {
@@ -177,6 +181,29 @@ describe('ReviewsService', () => {
       await expect(service.create(dto, USER_ID)).rejects.toThrow(
         ConflictException,
       );
+      await expect(service.create(dto, USER_ID)).rejects.toThrow(
+        'You have already reviewed this property',
+      );
+    });
+
+    it('rejects a second review for the same property via a different contact request', async () => {
+      reviewModel.findOne.mockReturnValue({
+        lean: vi.fn().mockResolvedValue(populatedReview),
+      });
+
+      await expect(
+        service.create(
+          { ...dto, contactRequestId: OTHER_CONTACT_REQUEST_ID },
+          USER_ID,
+        ),
+      ).rejects.toThrow(ConflictException);
+      await expect(
+        service.create(
+          { ...dto, contactRequestId: OTHER_CONTACT_REQUEST_ID },
+          USER_ID,
+        ),
+      ).rejects.toThrow('You have already reviewed this property');
+      expect(reviewModel.create).not.toHaveBeenCalled();
     });
 
     it('rethrows non-duplicate create errors', async () => {
@@ -184,29 +211,33 @@ describe('ReviewsService', () => {
       await expect(service.create(dto, USER_ID)).rejects.toThrow('db down');
     });
 
-    it('allows a second review for the same property via a different contact request', async () => {
-      const otherContactRequest = {
+    it('allows the same user to review a different property', async () => {
+      const otherPropertyRequest = {
         ...confirmedContactRequest,
         _id: new Types.ObjectId(OTHER_CONTACT_REQUEST_ID),
+        property: new Types.ObjectId(OTHER_ID),
       };
-      contactRequestsService.findConfirmedForUser
-        .mockResolvedValueOnce(confirmedContactRequest)
-        .mockResolvedValueOnce(otherContactRequest);
+      contactRequestsService.findConfirmedForUser.mockResolvedValue(
+        otherPropertyRequest,
+      );
+      reviewModel.findOne.mockReturnValue({
+        lean: vi.fn().mockResolvedValue(null),
+      });
       reviewModel.create.mockResolvedValue({ _id: REVIEW_ID });
       reviewModel.findById.mockReturnValue(populatedQuery(populatedReview));
 
-      await service.create(dto, USER_ID);
       await service.create(
         { ...dto, contactRequestId: OTHER_CONTACT_REQUEST_ID },
         USER_ID,
       );
 
-      expect(reviewModel.create).toHaveBeenCalledTimes(2);
-      expect(reviewModel.create).toHaveBeenLastCalledWith(
+      expect(reviewModel.findOne).toHaveBeenCalledWith(
         expect.objectContaining({
-          contactRequest: otherContactRequest._id,
+          user: USER_ID,
+          property: otherPropertyRequest.property,
         }),
       );
+      expect(reviewModel.create).toHaveBeenCalledTimes(1);
     });
 
     it('rejects invalid IDs', async () => {

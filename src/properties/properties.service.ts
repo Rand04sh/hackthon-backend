@@ -210,6 +210,28 @@ export class PropertiesService {
     return { deleted: true };
   }
 
+  async hideAsAdmin(id: string, user: RequestUser) {
+    if (user.role !== ROLES.ADMIN) {
+      throw new ForbiddenException('Only an admin can hide a property');
+    }
+    this.assertValidId(id);
+    const property = await this.propertyModel
+      .findOneAndUpdate(
+        { _id: id, deletedAt: null, status: { $ne: 'hidden' } },
+        { $set: { status: 'hidden' } },
+        { new: true },
+      )
+      .lean();
+    if (property) {
+      return property;
+    }
+    const existing = await this.propertyModel.findById(id).lean();
+    if (!existing || existing.deletedAt) {
+      throw new NotFoundException(`Property ${id} not found`);
+    }
+    return existing;
+  }
+
   private async uploadImages(
     files: Express.Multer.File[],
   ): Promise<PropertyImage[]> {

@@ -30,3 +30,5 @@ export class Review {
 }
 
 export const ReviewSchema = SchemaFactory.createForClass(Review);
+
+ReviewSchema.index({ user: 1, property: 1 }, { unique: true });

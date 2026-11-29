@@ -56,6 +56,13 @@ export class ReviewsService {
       throw new ForbiddenException('You cannot review your own property');
     }
 
+    const existing = await this.reviewModel
+      .findOne({ user: userId, property: contactRequest.property })
+      .lean();
+    if (existing) {
+      throw new ConflictException('You have already reviewed this property');
+    }
+
     let review;
     try {
       review = await this.reviewModel.create({
@@ -191,9 +198,7 @@ export class ReviewsService {
       'code' in error &&
       error.code === 11000
     ) {
-      throw new ConflictException(
-        'A review already exists for this contact request',
-      );
+      throw new ConflictException('You have already reviewed this property');
     }
   }
 

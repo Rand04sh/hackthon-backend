@@ -886,4 +886,72 @@ describe('PropertiesService', () => {
       expect(cloudinaryService.deleteImage).not.toHaveBeenCalled();
     });
   });
+
+  describe('hideAsAdmin', () => {
+    const adminUser = { id: OTHER_ID, role: ROLES.ADMIN };
+    const regularUser = { id: OWNER_ID, role: ROLES.USER };
+
+    const leanQuery = (result: unknown) => ({
+      lean: vi.fn().mockResolvedValue(result),
+    });
+
+    it('lets an admin hide an active property', async () => {
+      const hidden = { _id: VALID_ID, status: 'hidden' };
+      propertyModel.findOneAndUpdate.mockReturnValue(leanQuery(hidden));
+
+      const result = await service.hideAsAdmin(VALID_ID, adminUser);
+
+      expect(propertyModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: VALID_ID, deletedAt: null, status: { $ne: 'hidden' } },
+        { $set: { status: 'hidden' } },
+        { new: true },
+      );
+      expect(result).toEqual(hidden);
+    });
+
+    it('rejects non-admin users', async () => {
+      await expect(
+        service.hideAsAdmin(VALID_ID, regularUser),
+      ).rejects.toThrow(ForbiddenException);
+      expect(propertyModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException when the property does not exist', async () => {
+      propertyModel.findOneAndUpdate.mockReturnValue(leanQuery(null));
+      propertyModel.findById.mockReturnValue(leanQuery(null));
+
+      await expect(service.hideAsAdmin(VALID_ID, adminUser)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('throws NotFoundException for a soft-deleted property', async () => {
+      propertyModel.findOneAndUpdate.mockReturnValue(leanQuery(null));
+      propertyModel.findById.mockReturnValue(
+        leanQuery({ _id: VALID_ID, deletedAt: new Date() }),
+      );
+
+      await expect(service.hideAsAdmin(VALID_ID, adminUser)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('returns an already-hidden property without changes', async () => {
+      const alreadyHidden = { _id: VALID_ID, status: 'hidden' };
+      propertyModel.findOneAndUpdate.mockReturnValue(leanQuery(null));
+      propertyModel.findById.mockReturnValue(leanQuery(alreadyHidden));
+
+      const result = await service.hideAsAdmin(VALID_ID, adminUser);
+
+      expect(result).toEqual(alreadyHidden);
+      expect(result.status).toBe('hidden');
+    });
+
+    it('throws BadRequestException for an invalid id', async () => {
+      await expect(
+        service.hideAsAdmin('not-an-id', adminUser),
+      ).rejects.toThrow(BadRequestException);
+      expect(propertyModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+  });
 });
