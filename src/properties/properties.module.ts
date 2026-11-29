@@ -1,0 +1,16 @@
+import { Module } from '@nestjs/common';
+import { MongooseModule } from '@nestjs/mongoose';
+import { UsersModule } from '../users/users.module.js';
+import { Property, PropertySchema } from './schemas/property.schema.js';
+import { PropertiesController } from './properties.controller.js';
+import { PropertiesService } from './properties.service.js';
+
+@Module({
+  imports: [
+    MongooseModule.forFeature([{ name: Property.name, schema: PropertySchema }]),
+    UsersModule,
+  ],
+  controllers: [PropertiesController],
+  providers: [PropertiesService],
+})
+export class PropertiesModule {}
