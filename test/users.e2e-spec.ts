@@ -25,6 +25,7 @@ const userModelMock = {
   find: vi.fn(),
   findById: vi.fn(),
   findByIdAndDelete: vi.fn(),
+  countDocuments: vi.fn(),
 };
 
 const propertyModelMock = {
@@ -40,6 +41,16 @@ const assetCleanupMock = {
 const leanQuery = (result: unknown) => ({
   select: () => ({ lean: () => Promise.resolve(result) }),
   lean: () => Promise.resolve(result),
+});
+
+const listQuery = (result: unknown) => ({
+  sort: () => ({
+    skip: () => ({
+      limit: () => ({
+        select: () => ({ lean: () => Promise.resolve(result) }),
+      }),
+    }),
+  }),
 });
 
 @Module({
@@ -105,8 +116,9 @@ describe('Users API (e2e)', () => {
 
     it('restricts GET /users to admins', async () => {
       userModelMock.find.mockReturnValue(
-        leanQuery([{ _id: USER_ID, email: 'awa@example.com' }]),
+        listQuery([{ _id: USER_ID, email: 'awa@example.com' }]),
       );
+      userModelMock.countDocuments.mockResolvedValue(1);
 
       await request(app.getHttpServer())
         .get('/users')
@@ -118,8 +130,9 @@ describe('Users API (e2e)', () => {
         .set(auth('admin-1', 'admin'))
         .expect(200);
 
-      expect(res.body).toHaveLength(1);
-      expect(res.body[0]).not.toHaveProperty('password');
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.meta.total).toBe(1);
+      expect(res.body.data[0]).not.toHaveProperty('password');
     });
   });
 
@@ -243,10 +256,15 @@ describe('Users API (e2e)', () => {
 
   describe('DELETE /users/:id', () => {
     const mockSuccessfulRemoval = (id: string) => {
-      userModelMock.findById.mockReturnValue(leanQuery({ _id: id }));
+      userModelMock.findById.mockResolvedValue({
+        _id: id,
+        name: 'Awa',
+        email: 'awa@example.com',
+        deletedAt: undefined,
+        save: vi.fn().mockResolvedValue(undefined),
+      });
       propertyModelMock.find.mockReturnValue(leanQuery([]));
       propertyModelMock.deleteMany.mockResolvedValue({ deletedCount: 0 });
-      userModelMock.findByIdAndDelete.mockReturnValue(leanQuery({ _id: id }));
       assetCleanupMock.deleteAssetsNow.mockResolvedValue([]);
     };
 
@@ -261,6 +279,7 @@ describe('Users API (e2e)', () => {
       expect(res.body).toEqual({ deleted: true, failedAssetDeletions: [] });
       expect(propertyModelMock.deleteMany).toHaveBeenCalled();
       expect(assetCleanupMock.recordPendingAssets).toHaveBeenCalled();
+      expect(userModelMock.findByIdAndDelete).not.toHaveBeenCalled();
     });
 
     it('forbids deleting another account', async () => {
@@ -285,10 +304,11 @@ describe('Users API (e2e)', () => {
         .set(auth('admin-1', 'admin'))
         .expect(400);
 
-      expect(userModelMock.findByIdAndDelete).not.toHaveBeenCalled();
+      expect(userModelMock.findById).not.toHaveBeenCalled();
+      expect(propertyModelMock.find).not.toHaveBeenCalled();
     });
     it('returns 404 when deleting a non-existing user', async () => {
-      userModelMock.findById.mockReturnValue(leanQuery(null));
+      userModelMock.findById.mockResolvedValue(null);
 
       await request(app.getHttpServer())
         .delete(`/users/${OTHER_ID}`)

@@ -1,6 +1,7 @@
 import { Logger, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { MongooseModule, MongooseModuleOptions } from '@nestjs/mongoose';
+import { IndexesInitializer } from './indexes.initializer.js';
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { MongooseModule, MongooseModuleOptions } from '@nestjs/mongoose';
 
         return {
           uri,
+          autoIndex: false,
           connectionFactory: (connection) => {
             connection.on('connected', () =>
               logger.log(`Connected to MongoDB (${connection.name})`),
@@ -35,5 +37,6 @@ import { MongooseModule, MongooseModuleOptions } from '@nestjs/mongoose';
       },
     }),
   ],
+  providers: [IndexesInitializer],
 })
 export class DatabaseModule {}

@@ -20,5 +20,6 @@ import { PropertiesService } from './properties.service.js';
     ListingVerificationService,
     OwnershipVerificationService,
   ],
+  exports: [PropertiesService],
 })
 export class PropertiesModule {}

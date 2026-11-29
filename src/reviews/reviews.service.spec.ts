@@ -1,0 +1,439 @@
+import { Test, TestingModule } from '@nestjs/testing';
+import { vi } from 'vitest';
+import { getModelToken } from '@nestjs/mongoose';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import { Types } from 'mongoose';
+import { ContactRequestsService } from '../contact-requests/contact-requests.service.js';
+import { PropertiesService } from '../properties/properties.service.js';
+import { Review } from './schemas/review.schema.js';
+import { ReviewsService } from './reviews.service.js';
+
+const USER_ID = '64b64c5f2f1a2b3c4d5e6f70';
+const OWNER_ID = '64b64c5f2f1a2b3c4d5e6f71';
+const OTHER_ID = '64b64c5f2f1a2b3c4d5e6f99';
+const PROPERTY_ID = '64b64c5f2f1a2b3c4d5e6f72';
+const CONTACT_REQUEST_ID = '64b64c5f2f1a2b3c4d5e6f73';
+const OTHER_CONTACT_REQUEST_ID = '64b64c5f2f1a2b3c4d5e6f75';
+const REVIEW_ID = '64b64c5f2f1a2b3c4d5e6f74';
+
+const populatedReview = {
+  _id: REVIEW_ID,
+  user: { _id: USER_ID, name: 'Awa' },
+  property: { _id: PROPERTY_ID, title: 'Studio' },
+  contactRequest: CONTACT_REQUEST_ID,
+  rating: 5,
+  comment: 'Great place',
+};
+
+const confirmedContactRequest = {
+  _id: new Types.ObjectId(CONTACT_REQUEST_ID),
+  user: new Types.ObjectId(USER_ID),
+  owner: new Types.ObjectId(OWNER_ID),
+  property: new Types.ObjectId(PROPERTY_ID),
+  status: 'CONFIRMED',
+};
+
+function mockReview(overrides: Record<string, unknown> = {}) {
+  return {
+    _id: new Types.ObjectId(REVIEW_ID),
+    user: new Types.ObjectId(USER_ID),
+    property: new Types.ObjectId(PROPERTY_ID),
+    contactRequest: new Types.ObjectId(CONTACT_REQUEST_ID),
+    rating: 4,
+    comment: 'Decent',
+    populate: vi.fn().mockResolvedValue(undefined),
+    toObject: () => ({ ...populatedReview, ...overrides }),
+    save: vi.fn().mockResolvedValue(undefined),
+    deleteOne: vi.fn().mockResolvedValue(undefined),
+    ...overrides,
+  };
+}
+
+const populatedQuery = (result: unknown) => ({
+  populate: vi.fn().mockReturnThis(),
+  lean: vi.fn().mockResolvedValue(result),
+});
+
+describe('ReviewsService', () => {
+  let service: ReviewsService;
+
+  const reviewModel = {
+    create: vi.fn(),
+    find: vi.fn(),
+    findById: vi.fn(),
+    countDocuments: vi.fn(),
+    aggregate: vi.fn(),
+  };
+
+  const contactRequestsService = {
+    findConfirmedForUser: vi.fn(),
+  };
+
+  const propertiesService = {
+    findExisting: vi.fn(),
+  };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        ReviewsService,
+        { provide: getModelToken(Review.name), useValue: reviewModel },
+        {
+          provide: ContactRequestsService,
+          useValue: contactRequestsService,
+        },
+        { provide: PropertiesService, useValue: propertiesService },
+      ],
+    }).compile();
+
+    service = module.get<ReviewsService>(ReviewsService);
+  });
+
+  describe('create', () => {
+    const dto = {
+      contactRequestId: CONTACT_REQUEST_ID,
+      rating: 5,
+      comment: 'Great place',
+    };
+
+    beforeEach(() => {
+      contactRequestsService.findConfirmedForUser.mockResolvedValue(
+        confirmedContactRequest,
+      );
+      propertiesService.findExisting.mockResolvedValue({
+        owner: new Types.ObjectId(OWNER_ID),
+      });
+      reviewModel.create.mockResolvedValue({ _id: REVIEW_ID });
+      reviewModel.findById.mockReturnValue(populatedQuery(populatedReview));
+    });
+
+    it('creates a review derived from the confirmed contact request', async () => {
+      const result = await service.create(dto, USER_ID);
+
+      expect(contactRequestsService.findConfirmedForUser).toHaveBeenCalledWith(
+        CONTACT_REQUEST_ID,
+        USER_ID,
+      );
+      expect(reviewModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          user: expect.any(Types.ObjectId),
+          property: expect.any(Types.ObjectId),
+          contactRequest: confirmedContactRequest._id,
+          rating: 5,
+          comment: 'Great place',
+        }),
+      );
+      expect(result).toEqual(populatedReview);
+    });
+
+    it('propagates rejection when the contact request is not CONFIRMED', async () => {
+      contactRequestsService.findConfirmedForUser.mockRejectedValue(
+        new BadRequestException('Only confirmed contact requests can be reviewed'),
+      );
+      await expect(service.create(dto, USER_ID)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(reviewModel.create).not.toHaveBeenCalled();
+    });
+
+    it('propagates rejection when the contact request belongs to another user', async () => {
+      contactRequestsService.findConfirmedForUser.mockRejectedValue(
+        new ForbiddenException('This contact request does not belong to you'),
+      );
+      await expect(service.create(dto, USER_ID)).rejects.toThrow(
+        ForbiddenException,
+      );
+    });
+
+    it('rejects when the property no longer exists', async () => {
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+      await expect(service.create(dto, USER_ID)).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(reviewModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects when the reviewer is the property owner', async () => {
+      propertiesService.findExisting.mockResolvedValue({
+        owner: new Types.ObjectId(USER_ID),
+      });
+      await expect(service.create(dto, USER_ID)).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(reviewModel.create).not.toHaveBeenCalled();
+    });
+
+    it('maps a duplicate-key race to ConflictException', async () => {
+      reviewModel.create.mockRejectedValue({ code: 11000 });
+      await expect(service.create(dto, USER_ID)).rejects.toThrow(
+        ConflictException,
+      );
+    });
+
+    it('rethrows non-duplicate create errors', async () => {
+      reviewModel.create.mockRejectedValue(new Error('db down'));
+      await expect(service.create(dto, USER_ID)).rejects.toThrow('db down');
+    });
+
+    it('allows a second review for the same property via a different contact request', async () => {
+      const otherContactRequest = {
+        ...confirmedContactRequest,
+        _id: new Types.ObjectId(OTHER_CONTACT_REQUEST_ID),
+      };
+      contactRequestsService.findConfirmedForUser
+        .mockResolvedValueOnce(confirmedContactRequest)
+        .mockResolvedValueOnce(otherContactRequest);
+      reviewModel.create.mockResolvedValue({ _id: REVIEW_ID });
+      reviewModel.findById.mockReturnValue(populatedQuery(populatedReview));
+
+      await service.create(dto, USER_ID);
+      await service.create(
+        { ...dto, contactRequestId: OTHER_CONTACT_REQUEST_ID },
+        USER_ID,
+      );
+
+      expect(reviewModel.create).toHaveBeenCalledTimes(2);
+      expect(reviewModel.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          contactRequest: otherContactRequest._id,
+        }),
+      );
+    });
+
+    it('rejects invalid IDs', async () => {
+      await expect(
+        service.create({ ...dto, contactRequestId: 'bad' }, USER_ID),
+      ).rejects.toThrow(BadRequestException);
+      await expect(service.create(dto, 'bad')).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+  });
+
+  describe('findByProperty', () => {
+    const query = { page: 1, limit: 10, sortOrder: 'desc' as const };
+
+    beforeEach(() => {
+      propertiesService.findExisting.mockResolvedValue({ _id: PROPERTY_ID });
+      reviewModel.find.mockReturnValue({
+        sort: vi.fn().mockReturnThis(),
+        skip: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
+        populate: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockResolvedValue([populatedReview]),
+      });
+      reviewModel.countDocuments.mockResolvedValue(1);
+      reviewModel.aggregate.mockResolvedValue([{ avg: 4.5, count: 1 }]);
+    });
+
+    it('returns reviews scoped to the property with rating stats', async () => {
+      const result = await service.findByProperty(PROPERTY_ID, query);
+
+      expect(reviewModel.find).toHaveBeenCalledWith(
+        expect.objectContaining({ property: PROPERTY_ID }),
+      );
+      expect(result.data).toHaveLength(1);
+      expect(result.meta.avgRating).toBe(4.5);
+      expect(result.meta.totalReviews).toBe(1);
+    });
+
+    it('returns null avgRating when there are no reviews', async () => {
+      reviewModel.find.mockReturnValue({
+        sort: vi.fn().mockReturnThis(),
+        skip: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
+        populate: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockResolvedValue([]),
+      });
+      reviewModel.countDocuments.mockResolvedValue(0);
+      reviewModel.aggregate.mockResolvedValue([]);
+
+      const result = await service.findByProperty(PROPERTY_ID, query);
+      expect(result.meta.avgRating).toBeNull();
+      expect(result.meta.totalReviews).toBe(0);
+    });
+
+    it('keeps reviews and stats accessible for a soft-deleted property', async () => {
+      propertiesService.findExisting.mockResolvedValue({
+        _id: PROPERTY_ID,
+        deletedAt: new Date(),
+      });
+      reviewModel.find.mockReturnValue({
+        sort: vi.fn().mockReturnThis(),
+        skip: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
+        populate: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockResolvedValue([populatedReview]),
+      });
+      reviewModel.countDocuments.mockResolvedValue(1);
+      reviewModel.aggregate.mockResolvedValue([{ avg: 5, count: 1 }]);
+
+      const result = await service.findByProperty(PROPERTY_ID, {
+        page: 1,
+        limit: 10,
+        sortOrder: 'desc',
+      });
+
+      expect(result.data).toHaveLength(1);
+      expect(result.meta.avgRating).toBe(5);
+      expect(result.meta.totalReviews).toBe(1);
+    });
+
+    it('rejects unknown properties', async () => {
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+      await expect(service.findByProperty(PROPERTY_ID, query)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+  });
+
+  describe('findMy', () => {
+    it('returns only the current user reviews', async () => {
+      reviewModel.find.mockReturnValue({
+        sort: vi.fn().mockReturnThis(),
+        skip: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
+        populate: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockResolvedValue([populatedReview]),
+      });
+      reviewModel.countDocuments.mockResolvedValue(1);
+
+      const result = await service.findMy(USER_ID, {
+        page: 1,
+        limit: 10,
+        sortOrder: 'desc',
+      });
+
+      expect(reviewModel.find).toHaveBeenCalledWith(
+        expect.objectContaining({ user: USER_ID }),
+      );
+      expect(result.data).toHaveLength(1);
+    });
+  });
+
+  describe('findOne', () => {
+    it('returns a populated review', async () => {
+      reviewModel.findById.mockReturnValue({
+        populate: vi.fn().mockResolvedValue(undefined),
+        toObject: () => populatedReview,
+      });
+      await expect(service.findOne(REVIEW_ID)).resolves.toEqual(
+        populatedReview,
+      );
+    });
+
+    it('throws NotFoundException for missing reviews', async () => {
+      reviewModel.findById.mockResolvedValue(null);
+      await expect(service.findOne(REVIEW_ID)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+  });
+
+  describe('update', () => {
+    it('lets the reviewer update rating and comment', async () => {
+      const review = mockReview();
+      reviewModel.findById.mockResolvedValue(review);
+      reviewModel.findById
+        .mockReset()
+        .mockResolvedValueOnce(review)
+        .mockReturnValue(populatedQuery(populatedReview));
+
+      await service.update(
+        REVIEW_ID,
+        { rating: 3, comment: 'Changed my mind' },
+        { id: USER_ID, role: 'user' },
+      );
+
+      expect(review.rating).toBe(3);
+      expect(review.comment).toBe('Changed my mind');
+      expect(review.user).toEqual(new Types.ObjectId(USER_ID));
+    });
+
+    it('lets an admin update any review', async () => {
+      const review = mockReview();
+      reviewModel.findById
+        .mockReset()
+        .mockResolvedValueOnce(review)
+        .mockReturnValue(populatedQuery(populatedReview));
+
+      await service.update(
+        REVIEW_ID,
+        { rating: 1 },
+        { id: OTHER_ID, role: 'admin' },
+      );
+      expect(review.rating).toBe(1);
+    });
+
+    it('forbids unrelated users', async () => {
+      reviewModel.findById.mockResolvedValue(mockReview());
+      await expect(
+        service.update(REVIEW_ID, { rating: 1 }, { id: OTHER_ID, role: 'user' }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('does not allow changing references', async () => {
+      const review = mockReview();
+      reviewModel.findById
+        .mockReset()
+        .mockResolvedValueOnce(review)
+        .mockReturnValue(populatedQuery(populatedReview));
+      const dto = {
+        rating: 5,
+        user: OTHER_ID,
+        property: OTHER_ID,
+        contactRequest: OTHER_ID,
+      } as never;
+
+      await service.update(REVIEW_ID, dto, { id: USER_ID, role: 'user' });
+
+      expect(review.user).toEqual(new Types.ObjectId(USER_ID));
+      expect(review.property).toEqual(new Types.ObjectId(PROPERTY_ID));
+      expect(review.contactRequest).toEqual(
+        new Types.ObjectId(CONTACT_REQUEST_ID),
+      );
+    });
+  });
+
+  describe('remove', () => {
+    it('lets the reviewer delete their review', async () => {
+      const review = mockReview();
+      reviewModel.findById.mockResolvedValue(review);
+
+      const result = await service.remove(REVIEW_ID, {
+        id: USER_ID,
+        role: 'user',
+      });
+
+      expect(review.deleteOne).toHaveBeenCalled();
+      expect(result).toEqual({ deleted: true });
+    });
+
+    it('lets an admin delete any review', async () => {
+      const review = mockReview();
+      reviewModel.findById.mockResolvedValue(review);
+
+      await service.remove(REVIEW_ID, { id: OTHER_ID, role: 'admin' });
+      expect(review.deleteOne).toHaveBeenCalled();
+    });
+
+    it('forbids unrelated users', async () => {
+      reviewModel.findById.mockResolvedValue(mockReview());
+      await expect(
+        service.remove(REVIEW_ID, { id: OTHER_ID, role: 'user' }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(reviewModel.findById).toHaveBeenCalled();
+    });
+  });
+});

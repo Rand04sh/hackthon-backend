@@ -5,7 +5,6 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { Types } from 'mongoose';
@@ -33,6 +32,7 @@ describe('PropertiesService', () => {
     create: vi.fn(),
     find: vi.fn(),
     findById: vi.fn(),
+    findOneAndUpdate: vi.fn(),
     countDocuments: vi.fn(),
   };
 
@@ -171,7 +171,7 @@ describe('PropertiesService', () => {
       );
     });
 
-    it('always restricts the public list to active properties', async () => {
+    it('always restricts the public list to active, non-deleted properties', async () => {
       const chain = queryChain();
       propertyModel.find.mockReturnValue(chain);
       propertyModel.countDocuments.mockResolvedValue(0);
@@ -179,7 +179,7 @@ describe('PropertiesService', () => {
       await service.findAll({ page: 1, limit: 10 } as never);
 
       expect(propertyModel.find).toHaveBeenCalledWith(
-        expect.objectContaining({ status: 'active' }),
+        expect.objectContaining({ status: 'active', deletedAt: null }),
       );
     });
 
@@ -257,6 +257,7 @@ describe('PropertiesService', () => {
 
       expect(propertyModel.find).toHaveBeenCalledWith({
         status: 'active',
+        deletedAt: null,
         propertyType: 'family',
         neighborhood: 'الزقزقانية',
         price: { $gte: 100000, $lte: 500000 },
@@ -282,7 +283,7 @@ describe('PropertiesService', () => {
         string,
         unknown
       >;
-      expect(filter).toEqual({ status: 'active' });
+      expect(filter).toEqual({ status: 'active', deletedAt: null });
     });
 
     it('strips verification internals from public list results', async () => {
@@ -362,6 +363,7 @@ describe('PropertiesService', () => {
 
       expect(propertyModel.find).toHaveBeenCalledWith({
         owner: expect.any(Types.ObjectId),
+        deletedAt: null,
       });
       const filter = propertyModel.find.mock.calls[0][0] as Record<
         string,
@@ -425,6 +427,7 @@ describe('PropertiesService', () => {
         neighborhood: 'الدعتور',
         price: { $gte: 1000, $lte: 9000 },
         owner: expect.any(Types.ObjectId),
+        deletedAt: null,
       });
       expect(chain.sort).toHaveBeenCalledWith({ price: 1 });
     });
@@ -555,6 +558,18 @@ describe('PropertiesService', () => {
       expect(result).not.toHaveProperty('hiddenByVerificationRejection');
     });
 
+    it('throws NotFoundException for a deleted property', async () => {
+      mockFindByIdLean({
+        _id: VALID_ID,
+        status: 'active',
+        deletedAt: new Date(),
+      });
+
+      await expect(service.findOne(VALID_ID)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
     it('populates only the owner name', async () => {
       const populate = vi.fn().mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: VALID_ID, status: 'active' }),
@@ -569,6 +584,31 @@ describe('PropertiesService', () => {
     it('throws BadRequestException for an invalid id', async () => {
       await expect(service.findOne('not-an-id')).rejects.toThrow(
         BadRequestException,
+      );
+    });
+  });
+
+  describe('findExisting', () => {
+    it('returns a property regardless of status or deletion', async () => {
+      const deleted = {
+        _id: VALID_ID,
+        status: 'active',
+        deletedAt: new Date(),
+      };
+      propertyModel.findById.mockReturnValue({
+        lean: vi.fn().mockResolvedValue(deleted),
+      });
+
+      await expect(service.findExisting(VALID_ID)).resolves.toEqual(deleted);
+    });
+
+    it('throws NotFoundException when the property does not exist', async () => {
+      propertyModel.findById.mockReturnValue({
+        lean: vi.fn().mockResolvedValue(null),
+      });
+
+      await expect(service.findExisting(VALID_ID)).rejects.toThrow(
+        NotFoundException,
       );
     });
   });
@@ -614,6 +654,7 @@ describe('PropertiesService', () => {
         owner: OTHER_ID,
         status: 'active',
         lastConfirmedAt: new Date(0),
+        deletedAt: null,
       } as never;
 
       await service.update(VALID_ID, maliciousDto, ownerUser);
@@ -663,6 +704,16 @@ describe('PropertiesService', () => {
       await service.update(VALID_ID, { title: 'New title' }, adminUser);
 
       expect(propertyModel.findById).toHaveBeenCalledWith(VALID_ID);
+    });
+
+    it('blocks updates on a soft-deleted property', async () => {
+      const doc = { ...buildDoc(OWNER_ID), deletedAt: new Date() };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await expect(
+        service.update(VALID_ID, { title: 'New title' }, ownerUser),
+      ).rejects.toThrow(NotFoundException);
+      expect(doc.set).not.toHaveBeenCalled();
     });
 
     it('forbids a non-owner non-admin', async () => {
@@ -762,37 +813,56 @@ describe('PropertiesService', () => {
     const adminUser = { id: OTHER_ID, role: ROLES.ADMIN };
 
     const buildDoc = (owner: string, status = 'active') => ({
+      _id: new Types.ObjectId(VALID_ID),
       owner: new Types.ObjectId(owner),
       status,
+      deletedAt: undefined as Date | undefined,
       deleteOne: vi.fn().mockResolvedValue(undefined),
     });
 
-    it('lets the owner delete their property', async () => {
+    it('lets the owner soft-delete their property', async () => {
       const doc = buildDoc(OWNER_ID);
       propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({ _id: VALID_ID });
 
       const result = await service.remove(VALID_ID, ownerUser);
 
-      expect(doc.deleteOne).toHaveBeenCalledTimes(1);
+      expect(propertyModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: doc._id, deletedAt: null },
+        { $set: { deletedAt: expect.any(Date) } },
+      );
+      expect(doc.deleteOne).not.toHaveBeenCalled();
       expect(result).toEqual({ deleted: true });
     });
 
     it('lets the owner delete a hidden or rented property', async () => {
       const doc = buildDoc(OWNER_ID, 'hidden');
       propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({ _id: VALID_ID });
 
       await service.remove(VALID_ID, ownerUser);
 
-      expect(doc.deleteOne).toHaveBeenCalledTimes(1);
+      expect(propertyModel.findOneAndUpdate).toHaveBeenCalled();
     });
 
     it('lets an admin delete any property', async () => {
       const doc = buildDoc(OWNER_ID);
       propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({ _id: VALID_ID });
 
       await service.remove(VALID_ID, adminUser);
 
-      expect(doc.deleteOne).toHaveBeenCalledTimes(1);
+      expect(propertyModel.findOneAndUpdate).toHaveBeenCalled();
+    });
+
+    it('is idempotent for an already deleted property', async () => {
+      const doc = { ...buildDoc(OWNER_ID), deletedAt: new Date() };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      const result = await service.remove(VALID_ID, ownerUser);
+
+      expect(propertyModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(result).toEqual({ deleted: true });
     });
 
     it('forbids a non-owner non-admin and does not delete', async () => {
@@ -802,7 +872,7 @@ describe('PropertiesService', () => {
       await expect(
         service.remove(VALID_ID, { id: OTHER_ID, role: ROLES.USER }),
       ).rejects.toThrow(ForbiddenException);
-      expect(doc.deleteOne).not.toHaveBeenCalled();
+      expect(propertyModel.findOneAndUpdate).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException when the property does not exist', async () => {
@@ -1101,38 +1171,23 @@ describe('PropertiesService', () => {
       expect(cloudinaryService.deleteImage).not.toHaveBeenCalled();
     });
 
-    it('logs a warning but still succeeds when cleanup deletion fails', async () => {
-      const warnSpy = vi.spyOn(Logger.prototype, 'warn');
+    it('keeps Cloudinary images on soft delete for historical records', async () => {
       const doc = {
+        _id: new Types.ObjectId(VALID_ID),
         owner: new Types.ObjectId(OWNER_ID),
+        status: 'active',
+        deletedAt: undefined as Date | undefined,
         images: [{ url: 'u', publicId: 'pid-1' }],
-        deleteOne: vi.fn().mockResolvedValue(undefined),
+        deleteOne: vi.fn(),
       };
       propertyModel.findById.mockResolvedValue(doc);
-      cloudinaryService.deleteImage.mockRejectedValue(new Error('cdn down'));
+      propertyModel.findOneAndUpdate.mockResolvedValue({ _id: VALID_ID });
 
       const result = await service.remove(VALID_ID, ownerUser);
 
       expect(result).toEqual({ deleted: true });
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('pid-1'),
-      );
-      warnSpy.mockRestore();
-    });
-
-    it('deletes Cloudinary images when the property is removed', async () => {
-      const doc = {
-        owner: new Types.ObjectId(OWNER_ID),
-        images: [{ url: 'u', publicId: 'pid-1' }],
-        deleteOne: vi.fn().mockResolvedValue(undefined),
-      };
-      propertyModel.findById.mockResolvedValue(doc);
-      cloudinaryService.deleteImage.mockResolvedValue({ deleted: true });
-
-      await service.remove(VALID_ID, ownerUser);
-
-      expect(doc.deleteOne).toHaveBeenCalledTimes(1);
-      expect(cloudinaryService.deleteImage).toHaveBeenCalledWith('pid-1');
+      expect(doc.deleteOne).not.toHaveBeenCalled();
+      expect(cloudinaryService.deleteImage).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { vi } from 'vitest';
@@ -48,7 +49,28 @@ describe('JwtStrategy', () => {
   });
 
   it('returns null when the user no longer exists', async () => {
-    usersService.findOne.mockRejectedValue(new Error('not found'));
+    usersService.findOne.mockRejectedValue(
+      new NotFoundException('User not found'),
+    );
+
+    await expect(strategy.validate(payload)).resolves.toBeNull();
+  });
+
+  it('propagates infrastructure errors instead of returning null', async () => {
+    usersService.findOne.mockRejectedValue(new Error('connection reset'));
+
+    await expect(strategy.validate(payload)).rejects.toThrow(
+      'connection reset',
+    );
+  });
+
+  it('returns null for a soft-deleted user with a valid token', async () => {
+    usersService.findOne.mockResolvedValue({
+      _id: 'u1',
+      email: 'deleted-u1@deleted.local',
+      role: 'user',
+      deletedAt: new Date(),
+    });
 
     await expect(strategy.validate(payload)).resolves.toBeNull();
   });

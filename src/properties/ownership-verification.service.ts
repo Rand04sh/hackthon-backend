@@ -212,7 +212,7 @@ export class OwnershipVerificationService {
   ): Promise<PropertyDocument> {
     this.assertValidId(id);
     const property = await this.propertyModel.findById(id);
-    if (!property) {
+    if (!property || property.deletedAt) {
       throw new NotFoundException(`Property ${id} not found`);
     }
     if (String(property.owner) !== user.id) {
