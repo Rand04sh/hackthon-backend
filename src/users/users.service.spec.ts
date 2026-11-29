@@ -30,6 +30,7 @@ describe('UsersService', () => {
   const propertyModel = {
     find: vi.fn(),
     deleteMany: vi.fn(),
+    updateMany: vi.fn(),
   };
 
   const assetCleanup = {
@@ -42,6 +43,7 @@ describe('UsersService', () => {
       lean: () => Promise.resolve([]),
     });
     propertyModel.deleteMany.mockResolvedValue({ deletedCount: 0 });
+    propertyModel.updateMany.mockResolvedValue({ modifiedCount: 0 });
   };
 
   beforeEach(async () => {
@@ -410,7 +412,7 @@ describe('UsersService', () => {
       expect(userModel.findByIdAndDelete).not.toHaveBeenCalled();
     });
 
-    it('deletes an existing user\'s properties and anonymizes the account', async () => {
+    it('soft-deletes an existing user\'s properties and anonymizes the account', async () => {
       const user = buildUser();
       userModel.findById.mockResolvedValue(user);
 
@@ -418,10 +420,13 @@ describe('UsersService', () => {
 
       expect(propertyModel.find).toHaveBeenCalledWith({
         owner: expect.any(Types.ObjectId),
+        deletedAt: null,
       });
-      expect(propertyModel.deleteMany).toHaveBeenCalledWith({
-        owner: expect.any(Types.ObjectId),
-      });
+      expect(propertyModel.updateMany).toHaveBeenCalledWith(
+        { owner: expect.any(Types.ObjectId), deletedAt: null },
+        { $set: { deletedAt: expect.any(Date) } },
+      );
+      expect(propertyModel.deleteMany).not.toHaveBeenCalled();
       expect(user.save).toHaveBeenCalledTimes(1);
       expect(user.deletedAt).toBeInstanceOf(Date);
       expect(userModel.findByIdAndDelete).not.toHaveBeenCalled();
@@ -469,7 +474,7 @@ describe('UsersService', () => {
       ]);
     });
 
-    it('records cleanup assets before deleting properties and anonymizing', async () => {
+    it('records cleanup assets before soft-deleting properties and anonymizing', async () => {
       const user = buildUser();
       userModel.findById.mockResolvedValue(user);
 
@@ -477,11 +482,11 @@ describe('UsersService', () => {
 
       const recordOrder =
         assetCleanup.recordPendingAssets.mock.invocationCallOrder[0];
-      const deleteManyOrder =
-        propertyModel.deleteMany.mock.invocationCallOrder[0];
+      const updateOrder =
+        propertyModel.updateMany.mock.invocationCallOrder[0];
       const saveOrder = user.save.mock.invocationCallOrder[0];
-      expect(recordOrder).toBeLessThan(deleteManyOrder);
-      expect(deleteManyOrder).toBeLessThan(saveOrder);
+      expect(recordOrder).toBeLessThan(updateOrder);
+      expect(updateOrder).toBeLessThan(saveOrder);
     });
 
     it('returns failed asset deletions reported by the cleanup service', async () => {
@@ -503,7 +508,7 @@ describe('UsersService', () => {
 
       await service.remove(VALID_ID);
 
-      const [filter] = propertyModel.deleteMany.mock.calls[0] as [
+      const [filter] = propertyModel.updateMany.mock.calls[0] as [
         Record<string, unknown>,
       ];
       expect(String((filter.owner as Types.ObjectId).toString())).toBe(

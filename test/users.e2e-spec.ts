@@ -30,7 +30,7 @@ const userModelMock = {
 
 const propertyModelMock = {
   find: vi.fn(),
-  deleteMany: vi.fn(),
+  updateMany: vi.fn(),
 };
 
 const assetCleanupMock = {
@@ -264,7 +264,7 @@ describe('Users API (e2e)', () => {
         save: vi.fn().mockResolvedValue(undefined),
       });
       propertyModelMock.find.mockReturnValue(leanQuery([]));
-      propertyModelMock.deleteMany.mockResolvedValue({ deletedCount: 0 });
+      propertyModelMock.updateMany.mockResolvedValue({ modifiedCount: 0 });
       assetCleanupMock.deleteAssetsNow.mockResolvedValue([]);
     };
 
@@ -277,7 +277,10 @@ describe('Users API (e2e)', () => {
         .expect(200);
 
       expect(res.body).toEqual({ deleted: true, failedAssetDeletions: [] });
-      expect(propertyModelMock.deleteMany).toHaveBeenCalled();
+      expect(propertyModelMock.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ deletedAt: null }),
+        expect.objectContaining({ $set: expect.objectContaining({ deletedAt: expect.any(Date) }) }),
+      );
       expect(assetCleanupMock.recordPendingAssets).toHaveBeenCalled();
       expect(userModelMock.findByIdAndDelete).not.toHaveBeenCalled();
     });

@@ -105,7 +105,7 @@ export class ContactRequestsService {
       sortableFields: ['createdAt', 'contactedAt', 'status'],
       filterableFields: ['status', 'method'],
     });
-    filter.user = userId;
+    filter.user = new Types.ObjectId(userId);
 
     const [data, total] = await Promise.all([
       this.contactRequestModel

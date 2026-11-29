@@ -56,6 +56,9 @@ export async function createTestApp(): Promise<TestContext> {
     .compile();
 
   const app = moduleRef.createNestApplication();
+  // Mirror main.ts: nested query params like filters[status]=x need the
+  // extended (qs) parser, which is not the Express default.
+  app.set('query parser', 'extended');
   app.useGlobalFilters(new HttpExceptionFilter());
   app.useGlobalPipes(
     new ValidationPipe({

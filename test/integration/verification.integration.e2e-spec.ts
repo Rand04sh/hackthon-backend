@@ -166,6 +166,60 @@ describe('Verification flows (integration)', () => {
       expect(ctx.cloudinary.uploadPrivateDocument).toHaveBeenCalled();
     });
 
+    it('rejects document submission with no files and changes nothing', async () => {
+      ctx.cloudinary.uploadPrivateDocument.mockClear();
+      const { token } = await seedAndToken(app, 'nodocs@test.dev');
+      const property = await createProperty(token);
+
+      await request(app.getHttpServer())
+        .post(`/properties/${property._id}/verification-documents`)
+        .set(authHeader(token))
+        .expect(400);
+
+      const res = await request(app.getHttpServer())
+        .get(`/properties/${property._id}`)
+        .expect(200);
+      expect(res.body.verificationStatus).toBe('unsubmitted');
+      expect(ctx.cloudinary.uploadPrivateDocument).not.toHaveBeenCalled();
+    });
+
+    it('does not mark a cron-hidden listing as rejection-hidden on reject', async () => {
+      const { token: ownerToken } = await seedAndToken(
+        app,
+        'cronhide-owner@test.dev',
+      );
+      const adminToken = await makeAdmin(app, 'cronhide-admin@test.dev');
+      const property = await createProperty(ownerToken);
+
+      // Simulate the listing being hidden by the 7-day cron, not by rejection.
+      const propertyModel = app.get<Model<Property>>(
+        getModelToken(Property.name),
+      );
+      await propertyModel.updateOne(
+        { _id: property._id },
+        { $set: { status: 'hidden' } },
+      );
+
+      await submitDocuments(ownerToken, property._id).expect(201);
+      const rejected = await request(app.getHttpServer())
+        .post(`/properties/verification/${property._id}/reject`)
+        .set(authHeader(adminToken))
+        .send({ reason: 'non conforme' })
+        .expect(201);
+
+      expect(rejected.body.verificationStatus).toBe('rejected');
+      expect(rejected.body.status).toBe('hidden');
+      expect(rejected.body.hiddenByVerificationRejection).toBe(false);
+
+      // Approving later must NOT reactivate it (hidden by cron, not rejection).
+      await submitDocuments(ownerToken, property._id).expect(201);
+      const approved = await request(app.getHttpServer())
+        .post(`/properties/verification/${property._id}/approve`)
+        .set(authHeader(adminToken))
+        .expect(201);
+      expect(approved.body.status).toBe('hidden');
+    });
+
     it('forbids a non-owner from submitting documents', async () => {
       const { token: ownerToken } = await seedAndToken(
         app,
