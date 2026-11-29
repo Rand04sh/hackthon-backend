@@ -1,7 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
-  IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsNumber,
@@ -72,9 +72,13 @@ export class UpdatePropertyDto {
   @Min(0)
   area?: number;
 
-  @ApiPropertyOptional({ type: [String] })
+  @ApiPropertyOptional({
+    example: true,
+    description:
+      'Set to true to remove all images. Ignored when new image files are uploaded.',
+  })
   @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
-  images?: string[];
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  clearImages?: boolean;
 }

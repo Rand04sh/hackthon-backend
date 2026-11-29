@@ -1,7 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
-  IsArray,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -69,13 +68,4 @@ export class CreatePropertyDto {
   @IsNumber()
   @Min(0)
   area?: number;
-
-  @ApiPropertyOptional({
-    example: ['https://res.cloudinary.com/.../photo1.jpg'],
-    type: [String],
-  })
-  @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
-  images?: string[];
 }

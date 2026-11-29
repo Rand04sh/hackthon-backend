@@ -1,11 +1,14 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { CloudinaryService } from '../cloudinary/cloudinary.service.js';
 import { ROLES } from '../common/constants/roles.constants.js';
 import {
   buildQuery,
@@ -15,7 +18,11 @@ import { UsersService } from '../users/users.service.js';
 import { CreatePropertyDto } from './dto/create-property.dto.js';
 import { PropertyQueryDto } from './dto/property-query.dto.js';
 import { UpdatePropertyDto } from './dto/update-property.dto.js';
-import { Property, PropertyDocument } from './schemas/property.schema.js';
+import {
+  Property,
+  PropertyDocument,
+  PropertyImage,
+} from './schemas/property.schema.js';
 
 interface RequestUser {
   id: string;
@@ -24,15 +31,23 @@ interface RequestUser {
 
 @Injectable()
 export class PropertiesService {
+  private readonly logger = new Logger(PropertiesService.name);
+
   constructor(
     @InjectModel(Property.name)
     private propertyModel: Model<Property>,
     private readonly usersService: UsersService,
+    private readonly cloudinaryService: CloudinaryService,
   ) {}
 
-  async create(createPropertyDto: CreatePropertyDto, ownerId: string) {
+  async create(
+    createPropertyDto: CreatePropertyDto,
+    ownerId: string,
+    files: Express.Multer.File[] = [],
+  ) {
     this.assertValidId(ownerId);
     await this.usersService.findOne(ownerId);
+    const images = await this.uploadImages(files);
     const data: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(createPropertyDto)) {
       if (value !== undefined) {
@@ -43,8 +58,14 @@ export class PropertiesService {
     delete data.status;
     delete data.lastConfirmedAt;
     data.owner = new Types.ObjectId(ownerId);
-    const property = await this.propertyModel.create(data);
-    return property.toObject();
+    data.images = images;
+    try {
+      const property = await this.propertyModel.create(data);
+      return property.toObject();
+    } catch (error) {
+      await this.deleteAssetsQuietly(images);
+      throw error;
+    }
   }
 
   async findAll(query: PropertyQueryDto) {
@@ -91,7 +112,12 @@ export class PropertiesService {
     return property;
   }
 
-  async update(id: string, updatePropertyDto: UpdatePropertyDto, user: RequestUser) {
+  async update(
+    id: string,
+    updatePropertyDto: UpdatePropertyDto,
+    user: RequestUser,
+    files: Express.Multer.File[] = [],
+  ) {
     const property = await this.findOwnedOrAdmin(id, user);
     for (const [key, value] of Object.entries(updatePropertyDto)) {
       if (
@@ -101,20 +127,125 @@ export class PropertiesService {
         key === 'lastConfirmedAt' ||
         key === '_id' ||
         key === 'createdAt' ||
-        key === 'updatedAt'
+        key === 'updatedAt' ||
+        key === 'clearImages'
       ) {
         continue;
       }
       property.set(key, value);
     }
+
+    let newImages: PropertyImage[] | null = null;
+    let previousImages: PropertyImage[] = [];
+    if (files.length > 0) {
+      newImages = await this.uploadImages(files);
+      previousImages = property.images ?? [];
+      property.set('images', newImages);
+    } else if (updatePropertyDto.clearImages === true) {
+      newImages = [];
+      previousImages = property.images ?? [];
+      property.set('images', []);
+    }
+
+    try {
+      await property.save();
+    } catch (error) {
+      if (newImages) {
+        await this.deleteAssetsQuietly(newImages);
+      }
+      throw error;
+    }
+
+    if (newImages) {
+      await this.deleteAssetsQuietly(previousImages);
+    }
+    return property.toObject();
+  }
+
+  async confirm(id: string, user: RequestUser) {
+    const property = await this.findOwnedOrAdmin(id, user);
+    if (property.status === 'rented') {
+      throw new ConflictException('Cannot confirm a rented property');
+    }
+    property.lastConfirmedAt = new Date();
+    property.status = 'active';
     await property.save();
     return property.toObject();
   }
 
   async remove(id: string, user: RequestUser) {
     const property = await this.findOwnedOrAdmin(id, user);
+    const images = property.images ?? [];
     await property.deleteOne();
+    await this.deleteAssetsQuietly(images);
     return { deleted: true };
+  }
+
+  private async uploadImages(
+    files: Express.Multer.File[],
+  ): Promise<PropertyImage[]> {
+    const images: PropertyImage[] = [];
+    try {
+      for (const file of files) {
+        if (!this.isValidImageBuffer(file.buffer)) {
+          throw new BadRequestException('Invalid image file content');
+        }
+        const { secureUrl, publicId } =
+          await this.cloudinaryService.uploadImage(file.buffer);
+        images.push({ url: secureUrl, publicId });
+      }
+      return images;
+    } catch (error) {
+      await this.deleteAssetsQuietly(images);
+      throw error;
+    }
+  }
+
+  private isValidImageBuffer(buffer: Buffer | undefined): boolean {
+    if (!buffer?.length) {
+      return false;
+    }
+    // JPEG: FF D8 FF
+    if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+      return true;
+    }
+    // PNG: 89 50 4E 47
+    if (
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47
+    ) {
+      return true;
+    }
+    // GIF: "GIF8"
+    if (buffer.toString('ascii', 0, 4) === 'GIF8') {
+      return true;
+    }
+    // WEBP: "RIFF"...."WEBP"
+    if (
+      buffer.toString('ascii', 0, 4) === 'RIFF' &&
+      buffer.toString('ascii', 8, 12) === 'WEBP'
+    ) {
+      return true;
+    }
+    // BMP: "BM"
+    if (buffer.toString('ascii', 0, 2) === 'BM') {
+      return true;
+    }
+    return false;
+  }
+
+  private async deleteAssetsQuietly(images: PropertyImage[]) {
+    for (const image of images) {
+      try {
+        await this.cloudinaryService.deleteImage(image.publicId);
+      } catch (error) {
+        this.logger.warn(
+          `Failed to delete Cloudinary image ${image.publicId}: ${(error as Error).message}`,
+        );
+      }
+    }
   }
 
   private async findOwnedOrAdmin(

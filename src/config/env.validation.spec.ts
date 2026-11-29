@@ -4,6 +4,9 @@ describe('Environment validation', () => {
   const validEnv = {
     MONGODB_URI: 'mongodb://localhost:27017/hakathon',
     JWT_SECRET: 'a'.repeat(32),
+    CLOUDINARY_CLOUD_NAME: 'demo',
+    CLOUDINARY_API_KEY: '123456789012345',
+    CLOUDINARY_API_SECRET: 'demo-secret',
   };
 
   it('accepts valid environment variables', () => {
@@ -25,6 +28,13 @@ describe('Environment validation', () => {
       ...validEnv,
       MONGODB_URI: 'invalid-uri',
     });
+
+    expect(result.error).toBeDefined();
+  });
+
+  it('rejects missing Cloudinary credentials', () => {
+    const { CLOUDINARY_API_SECRET: _secret, ...env } = validEnv;
+    const result = validationSchema.validate(env);
 
     expect(result.error).toBeDefined();
   });

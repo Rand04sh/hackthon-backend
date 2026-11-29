@@ -13,6 +13,11 @@ export type HousingType = (typeof HOUSING_TYPES)[number];
 export const PROPERTY_STATUSES = ['active', 'hidden', 'rented'] as const;
 export type PropertyStatus = (typeof PROPERTY_STATUSES)[number];
 
+export interface PropertyImage {
+  url: string;
+  publicId: string;
+}
+
 @Schema({ timestamps: true })
 export class Property {
   @Prop({ required: true })
@@ -30,8 +35,8 @@ export class Property {
   @Prop({ required: true, min: 0 })
   price: number;
 
-  @Prop({ default: 'XOF' })
-  currency: string;
+ @Prop({ default: 'SYP' })
+currency: string;
 
   @Prop({ min: 0 })
   bedrooms?: number;
@@ -42,8 +47,16 @@ export class Property {
   @Prop({ min: 0 })
   area?: number;
 
-  @Prop({ type: [String], default: [] })
-  images: string[];
+  @Prop({
+    type: [
+      {
+        url: { type: String, required: true },
+        publicId: { type: String, required: true },
+      },
+    ],
+    default: [],
+  })
+  images: PropertyImage[];
 
   @Prop({ type: Types.ObjectId, ref: User.name, required: true, index: true })
   owner: Types.ObjectId;

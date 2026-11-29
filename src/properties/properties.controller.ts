@@ -8,10 +8,23 @@ import {
   Post,
   Query,
   Req,
+  UploadedFiles,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { FilesInterceptor } from '@nestjs/platform-express';
+import {
+  ApiBearerAuth,
+  ApiConsumes,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import {
+  imageFileFilter,
+  MAX_IMAGE_SIZE_BYTES,
+  MAX_IMAGES_PER_PROPERTY,
+} from './image-upload.js';
 import { CreatePropertyDto } from './dto/create-property.dto.js';
 import { PropertyQueryDto } from './dto/property-query.dto.js';
 import { UpdatePropertyDto } from './dto/update-property.dto.js';
@@ -24,13 +37,25 @@ export class PropertiesController {
 
   @Post()
   @UseGuards(JwtAuthGuard)
+  @UseInterceptors(
+    FilesInterceptor('images', MAX_IMAGES_PER_PROPERTY, {
+      limits: { fileSize: MAX_IMAGE_SIZE_BYTES },
+      fileFilter: imageFileFilter,
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Create a new property listing' })
   create(
     @Body() createPropertyDto: CreatePropertyDto,
+    @UploadedFiles() files: Express.Multer.File[] = [],
     @Req() request: { user: { id: string; role: string } },
   ) {
-    return this.propertiesService.create(createPropertyDto, request.user.id);
+    return this.propertiesService.create(
+      createPropertyDto,
+      request.user.id,
+      files,
+    );
   }
 
   @Get()
@@ -47,14 +72,38 @@ export class PropertiesController {
 
   @Patch(':id')
   @UseGuards(JwtAuthGuard)
+  @UseInterceptors(
+    FilesInterceptor('images', MAX_IMAGES_PER_PROPERTY, {
+      limits: { fileSize: MAX_IMAGE_SIZE_BYTES },
+      fileFilter: imageFileFilter,
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Update a property (owner or admin)' })
   update(
     @Param('id') id: string,
     @Body() updatePropertyDto: UpdatePropertyDto,
+    @UploadedFiles() files: Express.Multer.File[] = [],
     @Req() request: { user: { id: string; role: string } },
   ) {
-    return this.propertiesService.update(id, updatePropertyDto, request.user);
+    return this.propertiesService.update(
+      id,
+      updatePropertyDto,
+      request.user,
+      files,
+    );
+  }
+
+  @Post(':id/confirm')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Confirm a property listing (owner or admin)' })
+  confirm(
+    @Param('id') id: string,
+    @Req() request: { user: { id: string; role: string } },
+  ) {
+    return this.propertiesService.confirm(id, request.user);
   }
 
   @Delete(':id')
