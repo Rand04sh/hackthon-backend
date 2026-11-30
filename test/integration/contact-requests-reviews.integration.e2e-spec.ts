@@ -689,4 +689,93 @@ describe('Historical records after property soft-delete (integration)', () => {
     expect(list.body.data[0]._id).toBe(reviewId);
     expect(list.body.meta.totalReviews).toBe(1);
   });
+
+  it('hides deleted-property reviews from regular users in findMy, update and delete', async () => {
+    const owner = await seedAndToken(app, 'hist-my-owner@test.dev');
+    const reviewer = await seedAndToken(app, 'hist-my@test.dev');
+    const adminReviewer = await seedAndToken(
+      app,
+      'hist-my-admin@test.dev',
+      'admin',
+    );
+    const propertyId = await createProperty(owner.token);
+    const adminPropertyId = await createProperty(owner.token);
+
+    const confirmAndReview = async (
+      requesterToken: string,
+      propId: string,
+      rating: number,
+    ) => {
+      const cr = await request(app.getHttpServer())
+        .post('/contact-requests')
+        .set(authHeader(requesterToken))
+        .send({ propertyId: propId, method: 'PHONE' })
+        .expect(201);
+      await request(app.getHttpServer())
+        .patch(`/contact-requests/${cr.body._id}/confirm`)
+        .set(authHeader(owner.token))
+        .expect(200);
+      const review = await request(app.getHttpServer())
+        .post('/reviews')
+        .set(authHeader(requesterToken))
+        .send({ contactRequestId: cr.body._id, rating })
+        .expect(201);
+      return review.body._id as string;
+    };
+
+    const reviewId = await confirmAndReview(reviewer.token, propertyId, 4);
+    const adminReviewId = await confirmAndReview(
+      adminReviewer.token,
+      adminPropertyId,
+      5,
+    );
+
+    // Soft-delete both properties.
+    await request(app.getHttpServer())
+      .delete(`/properties/${propertyId}`)
+      .set(authHeader(owner.token))
+      .expect(200);
+    await request(app.getHttpServer())
+      .delete(`/properties/${adminPropertyId}`)
+      .set(authHeader(owner.token))
+      .expect(200);
+
+    // Regular user's findMy excludes the deleted-property review.
+    const mine = await request(app.getHttpServer())
+      .get('/reviews/my')
+      .set(authHeader(reviewer.token))
+      .expect(200);
+    expect(mine.body.data).toHaveLength(0);
+    expect(mine.body.meta.total).toBe(0);
+
+    // Admin's findMy still shows their own historical review.
+    const adminMine = await request(app.getHttpServer())
+      .get('/reviews/my')
+      .set(authHeader(adminReviewer.token))
+      .expect(200);
+    expect(adminMine.body.data).toHaveLength(1);
+    expect(adminMine.body.data[0]._id).toBe(adminReviewId);
+
+    // The reviewer can no longer update or delete it — 404, not 403.
+    await request(app.getHttpServer())
+      .patch(`/reviews/${reviewId}`)
+      .set(authHeader(reviewer.token))
+      .send({ rating: 1 })
+      .expect(404);
+    await request(app.getHttpServer())
+      .delete(`/reviews/${reviewId}`)
+      .set(authHeader(reviewer.token))
+      .expect(404);
+
+    // Admin keeps manage rights on the historical review.
+    await request(app.getHttpServer())
+      .patch(`/reviews/${reviewId}`)
+      .set(authHeader(adminReviewer.token))
+      .send({ rating: 2 })
+      .expect(200);
+    await request(app.getHttpServer())
+      .delete(`/reviews/${reviewId}`)
+      .set(authHeader(adminReviewer.token))
+      .expect(200);
+  });
 });

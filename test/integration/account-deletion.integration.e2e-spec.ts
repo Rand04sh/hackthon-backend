@@ -153,13 +153,14 @@ describe('Account deletion preserves history (integration)', () => {
     expect(await reviewModel.findById(review.body._id).lean()).toBeTruthy();
     expect(await reportModel.findById(report.body._id).lean()).toBeTruthy();
 
-    // Reviewer still sees their review; property context is preserved.
+    // The review record survives in the DB, but per the historical-access
+    // policy a regular user no longer sees it in their own list once the
+    // property is soft-deleted (admin retains historical read access).
     const myReviews = await request(app.getHttpServer())
       .get('/reviews/my')
       .set(authHeader(reviewer.token))
       .expect(200);
-    expect(myReviews.body.data).toHaveLength(1);
-    expect(myReviews.body.data[0].property.title).toBe('شقةية');
+    expect(myReviews.body.data).toHaveLength(0);
 
     // Contact request list shows anonymized owner and intact property.
     const myRequests = await request(app.getHttpServer())

@@ -128,7 +128,11 @@ export class ReviewsService {
     };
   }
 
-  async findMy(userId: string, query: PaginationQueryDto) {
+  async findMy(
+    userId: string,
+    query: PaginationQueryDto,
+    user?: { role?: string },
+  ) {
     this.assertValidId(userId);
     const { filter, sort, skip, limit } = buildQuery(query, {
       sortableFields: ['createdAt', 'rating'],
@@ -136,18 +140,81 @@ export class ReviewsService {
     });
     filter.user = new Types.ObjectId(userId);
 
-    const [data, total] = await Promise.all([
-      this.reviewModel
-        .find(filter)
-        .sort(sort)
-        .skip(skip)
-        .limit(limit)
-        .populate(POPULATE)
-        .lean(),
-      this.reviewModel.countDocuments(filter),
+    // Admins keep full historical visibility — including reviews of
+    // soft-deleted properties. Everyone else only sees reviews whose
+    // property still exists.
+    if (user?.role === ROLES.ADMIN) {
+      const [data, total] = await Promise.all([
+        this.reviewModel
+          .find(filter)
+          .sort(sort)
+          .skip(skip)
+          .limit(limit)
+          .populate(POPULATE)
+          .lean(),
+        this.reviewModel.countDocuments(filter),
+      ]);
+      return { data, meta: paginationMeta(total, query) };
+    }
+
+    // The deleted-property exclusion runs inside the aggregation so
+    // pagination and totals stay correct.
+    const [result] = await this.reviewModel.aggregate<{
+      data: Record<string, unknown>[];
+      total: { count: number }[];
+    }>([
+      { $match: filter },
+      {
+        $lookup: {
+          from: 'properties',
+          localField: 'property',
+          foreignField: '_id',
+          as: '_property',
+        },
+      },
+      { $unwind: '$_property' },
+      // deletedAt is null or absent on live properties
+      { $match: { '_property.deletedAt': null } },
+      {
+        $facet: {
+          data: [
+            // An empty sort object is a no-op for find().sort() but a
+            // hard error for an aggregation $sort stage — omit it.
+            ...(Object.keys(sort).length > 0 ? [{ $sort: sort }] : []),
+            { $skip: skip },
+            { $limit: limit },
+            {
+              $lookup: {
+                from: 'users',
+                localField: 'user',
+                foreignField: '_id',
+                as: 'user',
+                pipeline: [{ $project: { name: 1 } }],
+              },
+            },
+            { $unwind: '$user' },
+            {
+              $addFields: {
+                property: {
+                  _id: '$_property._id',
+                  title: '$_property.title',
+                  neighborhood: '$_property.neighborhood',
+                  price: '$_property.price',
+                  currency: '$_property.currency',
+                },
+              },
+            },
+            { $project: { _property: 0 } },
+          ],
+          total: [{ $count: 'count' }],
+        },
+      },
     ]);
 
-    return { data, meta: paginationMeta(total, query) };
+    return {
+      data: result?.data ?? [],
+      meta: paginationMeta(result?.total[0]?.count ?? 0, query),
+    };
   }
 
   async findOne(id: string, user?: { role?: string }) {
@@ -202,6 +269,9 @@ export class ReviewsService {
     user: RequestUser,
   ): Promise<ReviewDocument> {
     const review = await this.findByIdOrThrow(id);
+    // Reviews of soft-deleted properties are invisible to regular users —
+    // 404 before the ownership check so existence is not leaked.
+    await this.assertPropertyVisible(String(review.property), user);
     if (user.role !== ROLES.ADMIN && this.refId(review.user) !== user.id) {
       throw new ForbiddenException('You can only manage your own reviews');
     }

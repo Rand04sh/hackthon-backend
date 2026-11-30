@@ -80,6 +80,11 @@ describe('ReviewsService', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    // Default: property exists — tests for deleted/missing properties
+    // override this per-test. Without a default, a mockRejectedValue
+    // from an earlier test leaks into later ones (clearAllMocks does
+    // not reset implementations).
+    propertiesService.findExisting.mockResolvedValue({ _id: PROPERTY_ID });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -341,7 +346,42 @@ describe('ReviewsService', () => {
   });
 
   describe('findMy', () => {
-    it('returns only the current user reviews', async () => {
+    const query = { page: 1, limit: 10, sortOrder: 'desc' as const };
+
+    it('excludes soft-deleted properties for regular users via aggregation', async () => {
+      reviewModel.aggregate.mockResolvedValue([
+        { data: [populatedReview], total: [{ count: 1 }] },
+      ]);
+
+      const result = await service.findMy(USER_ID, query, { role: 'user' });
+
+      const pipeline = reviewModel.aggregate.mock.calls[0][0];
+      const serialized = JSON.stringify(pipeline);
+      // Scoped to the caller and joined against properties to drop
+      // soft-deleted ones before pagination.
+      expect(serialized).toContain('"user"');
+      expect(serialized).toContain('"properties"');
+      expect(serialized).toContain('_property.deletedAt');
+      expect(serialized).toContain('"$facet"');
+      expect(result.data).toHaveLength(1);
+      expect(result.meta.total).toBe(1);
+      // The regular-user path never touches find/countDocuments.
+      expect(reviewModel.find).not.toHaveBeenCalled();
+    });
+
+    it('treats a missing role as a regular user (restricted path)', async () => {
+      reviewModel.aggregate.mockResolvedValue([
+        { data: [], total: [] },
+      ]);
+
+      const result = await service.findMy(USER_ID, query);
+
+      expect(reviewModel.aggregate).toHaveBeenCalled();
+      expect(result.data).toEqual([]);
+      expect(result.meta.total).toBe(0);
+    });
+
+    it('lets admins see all their reviews including deleted-property ones', async () => {
       reviewModel.find.mockReturnValue({
         sort: vi.fn().mockReturnThis(),
         skip: vi.fn().mockReturnThis(),
@@ -351,16 +391,14 @@ describe('ReviewsService', () => {
       });
       reviewModel.countDocuments.mockResolvedValue(1);
 
-      const result = await service.findMy(USER_ID, {
-        page: 1,
-        limit: 10,
-        sortOrder: 'desc',
-      });
+      const result = await service.findMy(USER_ID, query, { role: 'admin' });
 
       expect(reviewModel.find).toHaveBeenCalledWith(
         expect.objectContaining({ user: new Types.ObjectId(USER_ID) }),
       );
+      expect(reviewModel.aggregate).not.toHaveBeenCalled();
       expect(result.data).toHaveLength(1);
+      expect(result.meta.total).toBe(1);
     });
   });
 
@@ -473,6 +511,48 @@ describe('ReviewsService', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
+    it('returns 404 for the owner when the property was soft-deleted', async () => {
+      reviewModel.findById.mockResolvedValue(mockReview());
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+
+      await expect(
+        service.update(REVIEW_ID, { rating: 5 }, { id: USER_ID, role: 'user' }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('returns 404 for any regular user on a deleted-property review', async () => {
+      reviewModel.findById.mockResolvedValue(mockReview());
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+
+      // Even a non-owner gets 404 (not 403) — existence is not leaked.
+      await expect(
+        service.update(REVIEW_ID, { rating: 5 }, { id: OTHER_ID, role: 'user' }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('lets an admin update a review of a soft-deleted property', async () => {
+      const review = mockReview();
+      reviewModel.findById
+        .mockReset()
+        .mockResolvedValueOnce(review)
+        .mockReturnValue(populatedQuery(populatedReview));
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+
+      await service.update(
+        REVIEW_ID,
+        { rating: 1 },
+        { id: OTHER_ID, role: 'admin' },
+      );
+      expect(review.rating).toBe(1);
+      expect(review.save).toHaveBeenCalled();
+    });
+
     it('does not allow changing references', async () => {
       const review = mockReview();
       reviewModel.findById
@@ -524,6 +604,45 @@ describe('ReviewsService', () => {
         service.remove(REVIEW_ID, { id: OTHER_ID, role: 'user' }),
       ).rejects.toThrow(ForbiddenException);
       expect(reviewModel.findById).toHaveBeenCalled();
+    });
+
+    it('returns 404 for the owner when the property was soft-deleted', async () => {
+      const review = mockReview();
+      reviewModel.findById.mockResolvedValue(review);
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+
+      await expect(
+        service.remove(REVIEW_ID, { id: USER_ID, role: 'user' }),
+      ).rejects.toThrow(NotFoundException);
+      expect(review.deleteOne).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 for any regular user on a deleted-property review', async () => {
+      reviewModel.findById.mockResolvedValue(mockReview());
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+
+      await expect(
+        service.remove(REVIEW_ID, { id: OTHER_ID, role: 'user' }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('lets an admin delete a review of a soft-deleted property', async () => {
+      const review = mockReview();
+      reviewModel.findById.mockResolvedValue(review);
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+
+      const result = await service.remove(REVIEW_ID, {
+        id: OTHER_ID,
+        role: 'admin',
+      });
+      expect(review.deleteOne).toHaveBeenCalled();
+      expect(result).toEqual({ deleted: true });
     });
   });
 });
