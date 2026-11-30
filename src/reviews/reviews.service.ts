@@ -87,7 +87,7 @@ export class ReviewsService {
       sortableFields: ['createdAt', 'rating'],
       filterableFields: ['rating'],
     });
-    filter.property = propertyId;
+    filter.property = new Types.ObjectId(propertyId);
 
     const [data, total, ratingStats] = await Promise.all([
       this.reviewModel
@@ -127,7 +127,7 @@ export class ReviewsService {
       sortableFields: ['createdAt', 'rating'],
       filterableFields: ['rating'],
     });
-    filter.user = userId;
+    filter.user = new Types.ObjectId(userId);
 
     const [data, total] = await Promise.all([
       this.reviewModel
@@ -145,6 +145,7 @@ export class ReviewsService {
 
   async findOne(id: string) {
     const review = await this.findByIdOrThrow(id);
+    await this.propertiesService.findExisting(String(review.property));
     await review.populate(POPULATE);
     return review.toObject();
   }

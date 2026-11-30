@@ -15,6 +15,7 @@ import { HealthModule } from './health/health.module.js';
 import { PropertiesModule } from './properties/properties.module.js';
 import { UsersModule } from './users/users.module.js';
 import { ContactRequestsModule } from './contact-requests/contact-requests.module.js';
+import { ReportsModule } from './reports/reports.module.js';
 import { ReviewsModule } from './reviews/reviews.module.js';
 import { ReportsModule } from './reports/reports.module.js';
 
@@ -47,6 +48,7 @@ ObserveModule.forRoot({
   serviceId: 'hakathon-backend',
 }),
     ContactRequestsModule,
+    ReportsModule,
     ReviewsModule,
     ReportsModule,
 

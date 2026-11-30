@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { AssetCleanupService } from '../cloudinary/asset-cleanup.service.js';
 import { CloudinaryService } from '../cloudinary/cloudinary.service.js';
 import { ROLES } from '../common/constants/roles.constants.js';
 import {
@@ -29,6 +30,12 @@ interface RequestUser {
   role: string;
 }
 
+export interface ReportFence {
+  reportId: string;
+  propertyId: string;
+  token: Types.ObjectId;
+}
+
 @Injectable()
 export class PropertiesService {
   private readonly logger = new Logger(PropertiesService.name);
@@ -38,6 +45,7 @@ export class PropertiesService {
     private propertyModel: Model<Property>,
     private readonly usersService: UsersService,
     private readonly cloudinaryService: CloudinaryService,
+    private readonly assetCleanupService: AssetCleanupService,
   ) {}
 
   async create(
@@ -57,6 +65,14 @@ export class PropertiesService {
     delete data.owner;
     delete data.status;
     delete data.lastConfirmedAt;
+    delete data.verificationStatus;
+    delete data.verificationDocuments;
+    delete data.verificationSubmittedAt;
+    delete data.verificationRejectionReason;
+    delete data.verificationReviewedBy;
+    delete data.verificationReviewedAt;
+    delete data.hiddenByVerificationRejection;
+    delete data.hiddenByReport;
     delete data.deletedAt;
     data.owner = new Types.ObjectId(ownerId);
     data.images = images;
@@ -70,12 +86,43 @@ export class PropertiesService {
   }
 
   async findAll(query: PropertyQueryDto) {
-    const { filter, sort, skip, limit } = buildQuery(query, {
+    const { filter, sort, skip, limit } = this.buildListQuery(query);
+    filter.status = 'active';
+    const result = await this.queryProperties(
+      filter,
+      sort,
+      skip,
+      limit,
+      query,
+    );
+    result.data = result.data.map((property) =>
+      this.toPublicProperty(property),
+    );
+    return result;
+  }
+
+  async findMyProperties(query: PropertyQueryDto, ownerId: string) {
+    this.assertValidId(ownerId);
+    const { filter, sort, skip, limit } = this.buildListQuery(query);
+    filter.owner = new Types.ObjectId(ownerId);
+    const effectiveSort =
+      Object.keys(sort).length > 0 ? sort : { createdAt: -1 as const };
+    return this.queryProperties(
+      filter,
+      effectiveSort,
+      skip,
+      limit,
+      query,
+    );
+  }
+
+  private buildListQuery(query: PropertyQueryDto) {
+    const built = buildQuery(query, {
       searchableFields: ['title', 'description'],
       filterableFields: ['propertyType', 'neighborhood'],
       sortableFields: ['price', 'createdAt', 'title'],
     });
-    filter.status = 'active';
+    const { filter } = built;
     filter.deletedAt = null;
 
     if (query.propertyType !== undefined) {
@@ -95,6 +142,16 @@ export class PropertiesService {
       }
     }
 
+    return built;
+  }
+
+  private async queryProperties(
+    filter: Record<string, unknown>,
+    sort: Record<string, 1 | -1>,
+    skip: number,
+    limit: number,
+    query: PropertyQueryDto,
+  ) {
     const [data, total] = await Promise.all([
       this.propertyModel
         .find(filter)
@@ -118,16 +175,27 @@ export class PropertiesService {
     if (!property || property.status !== 'active' || property.deletedAt) {
       throw new NotFoundException(`Property ${id} not found`);
     }
-    return property;
+    return this.toPublicProperty(property);
   }
 
   async findExisting(id: string) {
     this.assertValidId(id);
     const property = await this.propertyModel.findById(id).lean();
-    if (!property) {
+    if (!property || property.deletedAt) {
       throw new NotFoundException(`Property ${id} not found`);
     }
-    return property;
+    return this.toPublicProperty(property);
+  }
+
+  private toPublicProperty<T>(property: T): T {
+    const copy = { ...(property as Record<string, unknown>) };
+    delete copy.verificationDocuments;
+    delete copy.verificationRejectionReason;
+    delete copy.verificationReviewedBy;
+    delete copy.verificationReviewedAt;
+    delete copy.hiddenByVerificationRejection;
+    delete copy.hiddenByReport;
+    return copy as T;
   }
 
   async update(
@@ -146,6 +214,14 @@ export class PropertiesService {
         key === 'owner' ||
         key === 'status' ||
         key === 'lastConfirmedAt' ||
+        key === 'verificationStatus' ||
+        key === 'verificationDocuments' ||
+        key === 'verificationSubmittedAt' ||
+        key === 'verificationRejectionReason' ||
+        key === 'verificationReviewedBy' ||
+        key === 'verificationReviewedAt' ||
+        key === 'hiddenByVerificationRejection' ||
+        key === 'hiddenByReport' ||
         key === 'deletedAt' ||
         key === '_id' ||
         key === 'createdAt' ||
@@ -192,24 +268,139 @@ export class PropertiesService {
     if (property.status === 'rented') {
       throw new ConflictException('Cannot confirm a rented property');
     }
+    if (property.hiddenByReport) {
+      throw new ConflictException(
+        'Property is hidden by an admin report decision',
+      );
+    }
     property.lastConfirmedAt = new Date();
     property.status = 'active';
     await property.save();
     return property.toObject();
   }
 
-  async remove(id: string, user: RequestUser) {
+  async markAsRented(id: string, user: RequestUser) {
+    const property = await this.findOwnedOrAdmin(id, user);
+    if (property.deletedAt) {
+      throw new NotFoundException(`Property ${id} not found`);
+    }
+    if (property.status === 'rented') {
+      throw new ConflictException('Property is already rented');
+    }
+    if (property.status === 'hidden') {
+      throw new ConflictException(
+        'Hidden properties must be confirmed before marking as rented',
+      );
+    }
+    property.status = 'rented';
+    await property.save();
+    return property.toObject();
+  }
+
+  async hideAsAdmin(
+    id: string,
+    markAsReportHidden = false,
+    fence?: ReportFence,
+  ) {
+    this.assertValidId(id);
+    const property = await this.propertyModel.findById(id);
+    if (!property || property.deletedAt) {
+      throw new NotFoundException(`Property ${id} not found`);
+    }
+    if (property.status !== 'active') {
+      return property.toObject();
+    }
+    const updated = await this.propertyModel.findOneAndUpdate(
+      this.fencedFilter(property._id, 'active', fence),
+      {
+        $set: {
+          status: 'hidden',
+          ...(markAsReportHidden ? { hiddenByReport: true } : {}),
+        },
+      },
+      { new: true },
+    );
+    if (!updated) {
+      throw new ConflictException(
+        'Report claim was lost before the property could be updated',
+      );
+    }
+    return updated.toObject();
+  }
+
+  async syncReportClaim(
+    propertyId: string,
+    reportId: string,
+    token: Types.ObjectId,
+    until: Date,
+  ): Promise<boolean> {
+    const key = `reportClaims.${reportId}`;
+    const result = await this.propertyModel.updateOne(
+      {
+        _id: propertyId,
+        $or: [
+          { [key]: { $exists: false } },
+          { [`${key}.token`]: token },
+          { [`${key}.until`]: { $lt: new Date() } },
+        ],
+      },
+      { $set: { [key]: { token, until } } },
+    );
+    return result.matchedCount > 0;
+  }
+
+  async clearReportClaim(
+    propertyId: string,
+    reportId: string,
+    token: Types.ObjectId,
+  ) {
+    const key = `reportClaims.${reportId}`;
+    await this.propertyModel.updateOne(
+      { _id: propertyId, [`${key}.token`]: token },
+      { $unset: { [key]: 1 } },
+    );
+  }
+
+  async unhide(id: string, user: RequestUser) {
+    this.assertValidId(id);
+    if (user.role !== ROLES.ADMIN) {
+      throw new ForbiddenException('Only admins can unhide properties');
+    }
+    const property = await this.propertyModel.findById(id);
+    if (!property || property.deletedAt) {
+      throw new NotFoundException(`Property ${id} not found`);
+    }
+    if (property.status !== 'hidden' || property.hiddenByReport !== true) {
+      throw new ConflictException('Property was not hidden by a report');
+    }
+    property.status = 'active';
+    property.hiddenByReport = false;
+    await property.save();
+    return property.toObject();
+  }
+
+  async remove(id: string, user: RequestUser, fence?: ReportFence) {
     const property = await this.findOwnedOrAdmin(id, user);
     if (property.deletedAt) {
       return { deleted: true };
     }
-    await this.propertyModel.findOneAndUpdate(
-      { _id: property._id, deletedAt: null },
+    const updated = await this.propertyModel.findOneAndUpdate(
+      this.fencedFilter(property._id, null, fence),
       { $set: { deletedAt: new Date() } },
     );
+    if (!updated && fence) {
+      const fresh = await this.propertyModel.findById(property._id);
+      if (fresh?.deletedAt) {
+        return { deleted: true };
+      }
+      throw new ConflictException(
+        'Report claim was lost before the property could be deleted',
+      );
+    }
     return { deleted: true };
   }
 
+<<<<<<< HEAD
   async hideAsAdmin(id: string, user: RequestUser) {
     if (user.role !== ROLES.ADMIN) {
       throw new ForbiddenException('Only an admin can hide a property');
@@ -230,6 +421,26 @@ export class PropertiesService {
       throw new NotFoundException(`Property ${id} not found`);
     }
     return existing;
+=======
+  private fencedFilter(
+    propertyId: Types.ObjectId,
+    status: 'active' | null,
+    fence?: ReportFence,
+  ): Record<string, unknown> {
+    const filter: Record<string, unknown> = {
+      _id: propertyId,
+      deletedAt: null,
+    };
+    if (status === 'active') {
+      filter.status = 'active';
+    }
+    if (fence) {
+      const key = `reportClaims.${fence.reportId}`;
+      filter[`${key}.token`] = fence.token;
+      filter[`${key}.until`] = { $gt: new Date() };
+    }
+    return filter;
+>>>>>>> main
   }
 
   private async uploadImages(
@@ -295,7 +506,20 @@ export class PropertiesService {
         this.logger.warn(
           `Failed to delete Cloudinary image ${image.publicId}: ${(error as Error).message}`,
         );
+        await this.recordFailedAsset(image.publicId, 'image');
       }
+    }
+  }
+
+  private async recordFailedAsset(publicId: string, resourceType: string) {
+    try {
+      await this.assetCleanupService.recordPendingAssets([
+        { publicId, resourceType },
+      ]);
+    } catch (error) {
+      this.logger.error(
+        `Failed to record pending cleanup for ${publicId}: ${(error as Error).message}`,
+      );
     }
   }
 

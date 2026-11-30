@@ -1,126 +1,288 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Shafaf (شفاف) Backend
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+واجهة برمجية (REST API) لمنصة إعلانات العقارات السكنية للإيجار —تركّز على شفافية الإعلانات عبر نظام تحقق من الملكية وإعادة تأكيد دورية.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## 1. نظرة عامة
 
-## Description
+Shafaf يتيح للمستخدمين نشر إعلانات سكنية للإيجار في أحياء محددة، مع:
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+- رفع صور الإعلانات إلى Cloudinary.
+- **Listing Verification**: تأكيد دوري كل 7 أيام — الإعلانات غير المؤكدة تُخفى تلقائياً.
+- **Ownership Verification**: رفع إثباتات ملكية خاصة يراجعها Admin (قبول/رفض مع سبب).
+- إدارة حالة الإعلان: `active` / `hidden` / `rented`.
+- نظام بلاغات (`reports`) يتيح للمستخدمين الإبلاغ عن الإعلانات ويتخذ Admin إجراءً (`HIDE`/`DELETE`/`NONE`).
+- طلبات تواصل (`contact-requests`) ومراجعات (`reviews`) مرتبطة بطلب تواصل مؤكَّد.
+- حذف الحساب **لا يحذف الإعلانات نهائياً** — يحوّلها إلى soft-delete (`deletedAt`) مع تنظيف ملفات Cloudinary (مع سجل تنظيف دائم لإعادة المحاولة).
 
-## Project setup
+## 2. التقنيات
 
-```bash
-$ npm install
-```
+| الطبقة | التقنية |
+|---|---|
+| Framework | NestJS 12 + Express 5 |
+| Database | MongoDB + Mongoose |
+| Auth | JWT (`@nestjs/jwt` + Passport) |
+| الملفات | Cloudinary (`cloudinary@2.x`) — صور عامة + مستندات `authenticated` |
+| Jobs | `@nestjs/schedule` (cron) |
+| Validation | `class-validator` + `class-transformer` |
+| Docs | Swagger (`@nestjs/swagger`) |
+| Tests | Vitest |
+| Lint | oxlint (type-aware) |
+| Monitoring | NestJS Observe (اختياري) |
 
-## Compile and run the project
+## 3. المتطلبات
 
-```bash
-# development
-$ npm run start
+- Node.js 20+ (يفضل LTS)
+- npm 10+
+- MongoDB (محلي أو Atlas)
+- حساب Cloudinary
 
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
-```
-
-## Run tests
+## 4. التثبيت والتشغيل
 
 ```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+npm install
+cp .env.example .env   # ثم املأ القيم
+npm run start:dev      # http://localhost:3000
 ```
 
-## Deployment
+## 5. MongoDB Atlas
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
+1. أنشئ cluster على <https://cloud.mongodb.com>.
+2. أنشئ Database User (Database Access).
+3. Network Access → أضف IP جهازك أو `0.0.0.0/0` للتطوير.
+4. Connect → Drivers → انسخ Connection String:
+   ```
+   MONGODB_URI=mongodb+srv://<user>:<password>@cluster0.xxxx.mongodb.net/shafaf?retryWrites=true&w=majority
+   ```
+5. للتشغيل المحلي بدون Atlas: `mongodb://localhost:27017/shafaf`
 
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+## 6. Cloudinary
+
+1. أنشئ حساباً على <https://cloudinary.com> → Dashboard.
+2. انسخ **Cloud name** و**API Key** و**API Secret**.
+3. ضعها في `.env` (`CLOUDINARY_*`).
+
+ملاحظات:
+- صور الإعلانات تُخزَّن `type: 'upload'` (روابط عامة مقصودة).
+- مستندات إثبات الملكية تُخزَّن `type: 'authenticated'` في مجلد `shafaf/verifications` — لا تُقدَّم إلا عبر روابط موقّعة مؤقتة (15 دقيقة) يولّدها الـ API بعد فحص صلاحيات Admin.
+- عند فشل حذف ملف من Cloudinary (حذف إعلان/حساب)، يُسجَّل في مجموعة `AssetCleanup` وتعيد مهمة cron (كل 30 دقيقة) محاولة حذفه لاحقاً — لا تبقى ملفات يتيمة بصمت.
+
+## 7. متغيرات البيئة
+
+| المتغير | مطلوب | الوصف |
+|---|---|---|
+| `PORT` | لا (3000) | منفذ السيرفر |
+| `NODE_ENV` | لا (development) | `development`/`test`/`production` |
+| `MONGODB_URI` | **نعم** | Connection string بصيغة `mongodb://` أو `mongodb+srv://` |
+| `JWT_SECRET` | **نعم** | سر توقيع JWT — **32 حرفاً على الأقل** |
+| `JWT_EXPIRES_IN` | لا (1h) | مدة صلاحية التوكن |
+| `CORS_ORIGIN` | لا | أصول مسموحة مفصولة بفواصل |
+| `CLOUDINARY_CLOUD_NAME` | **نعم** | اسم السحابة |
+| `CLOUDINARY_API_KEY` | **نعم** | مفتاح API |
+| `CLOUDINARY_API_SECRET` | **نعم** | سر API |
+| `OBSERVE_APP_KEY` / `OBSERVE_APP_SECRET` | لا | يكتبهما `npx @nestjs/observe link` |
+| `ADMIN_NAME` / `ADMIN_EMAIL` / `ADMIN_PASSWORD` | لا (CLI فقط) | بيانات أول حساب admin — تُستخدم فقط عبر `npm run admin:create` |
+
+التحقق يتم عبر Joi عند الإقلاع — أي قيمة ناقصة/خاطئة توقف التشغيل.
+
+## 8. الأوامر
 
 ```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+npm run start:dev     # تطوير مع watch
+npm run start        # تشغيل عادي
+npm run build        # بناء إلى dist/
+npm run start:prod   # تشغيل المبني
+npm test             # unit tests (Vitest)
+npm run test:e2e     # e2e + integration tests (Vitest)
+npm run test:integration  # integration tests فقط
+npm run test:watch   # وضع المراقبة
+npm run test:cov     # تغطية
+npm run lint         # oxlint --type-aware
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+## 9. Swagger
 
-## Observability
+في بيئة **غير production** فقط:
 
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
+```
+http://localhost:3000/api/docs
+```
 
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
+جميع المسارات المحمية تقبل `Authorization: Bearer <access-token>` عبر زر Authorize.
 
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
+## 10. المصادقة JWT
 
-This project is already instrumented. To connect it, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
+- `POST /auth/register` — `{name, email, password}` → مستخدم جديد (role: `user` دائماً).
+- `POST /auth/login` — `{email, password}` → `{accessToken}`.
+- كل طلب محمي يرسل `Authorization: Bearer <access_token>`.
+- الأدوار: `user` و`admin` فقط. Admin endpoints تتحقق من `role` داخل الـ service/guard.
+- **لا يمكن تعيين `role` عبر API**: `ValidationPipe` يرفض الحقول غير المعرّفة (`forbidNonWhitelisted`)، والـ services تتجاهل `role` دفاعياً في register/update.
+
+### إنشاء أول حساب Admin (Bootstrap)
+
+لا يوجد أي endpoint عام لإنشاء admin. الحساب الأول يُنشأ عبر CLI فقط:
 
 ```bash
-$ npx @nestjs/observe link
+# في .env عيّن:
+#   ADMIN_NAME="اسم المدير"
+#   ADMIN_EMAIL="admin@example.com"
+#   ADMIN_PASSWORD="كلمة-مرور-قوية-8-أحرف-على-الأقل"
+npm run admin:create   # يبني المشروع ثم يشغّل dist/admin/create-admin.cli.js
 ```
 
-It writes the app key and secret into `.env` and makes every `nest start` script (`start`, `start:dev`, `start:debug`) load it. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
+- يتطلب `MONGODB_URI` فقط (يقرأ `.env` تلقائياً) — لا يحتاج التطبيق يعمل.
+- **يرفض العمل إذا وُجد admin نشط** (`role=admin` و`deletedAt=null`).
+- آمن عند التزامن: قفل ذرّي في مجموعة `admin_bootstraps` يضمن فائزاً واحداً فقط، ويُستعاد تلقائياً إذا توقفت العملية (قفل قديم يُسترد بعد 5 دقائق).
+- كلمة المرور تُجزّأ بنفس آلية التسجيل (`bcrypt` عبر `hashPassword`) — **لا تُخزَّن ولا تُطبع في الـ logs**.
+- بيانات الأدمن تأتي من env فقط — لا أسرار ثابتة في الكود.
 
-Or do it by hand: create an application and an API key at [observe.nestjs.com](https://observe.nestjs.com), and set the pair as `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment the app runs in.
+## 11. الـ API endpoints
 
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
+### Auth
+| Method | Path | الوصف |
+|---|---|---|
+| POST | `/auth/register` | تسجيل |
+| POST | `/auth/login` | دخول → token |
+| GET | `/auth/profile` | الملف الشخصي (JWT) |
+| GET | `/auth/admin` | فحص صلاحية admin |
 
-## Resources
+### Users
+| Method | Path | الوصف |
+|---|---|---|
+| GET | `/users` | كل المستخدمين (admin) |
+| GET | `/users/:id` | مستخدم واحد (self/admin) |
+| PATCH | `/users/:id` | تحديث (self/admin) |
+| DELETE | `/users/:id` | حذف الحساب (self/admin) — soft-delete للإعلانات + تنظيف Cloudinary، انظر قسم «حذف الحساب» |
 
-Check out a few resources that may come in handy when working with NestJS:
+### Properties
+| Method | Path | الوصف |
+|---|---|---|
+| POST | `/properties` | إنشاء إعلان (multipart: حقول + `images`) |
+| GET | `/properties` | قائمة عامة — `active` فقط + بحث/فلاتر/pagination |
+| GET | `/properties/my` | إعلانات المستخدم الحالي **بكل الحالات** (JWT) |
+| GET | `/properties/:id` | إعلان واحد نشط |
+| PATCH | `/properties/:id` | تعديل (owner/admin، multipart) |
+| PATCH | `/properties/:id/rent` | تحويل إلى `rented` (owner/admin) |
+| POST | `/properties/:id/confirm` | تأكيد صحة الإعلان — يحدّث `lastConfirmedAt` ويعيد `hidden → active` (owner/admin؛ لا يعمل على `rented` أو المخفي ببلاغ) |
+| POST | `/properties/:id/unhide` | استعادة إعلان أُخفي ببلاغ (`hiddenByReport`) → `active` (**admin فقط**) |
+| DELETE | `/properties/:id` | حذف الإعلان — soft-delete عبر `deletedAt` (owner/admin) |
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+ملاحظات: `PATCH /:id/rent` يرفض العقارات `hidden` (يجب confirm أولاً)؛ والعقار المخفي بقرار بلاغ (`hiddenByReport`) لا يستعيده confirm — بل `POST /:id/unhide` من Admin فقط.
 
-## Support
+### حذف الحساب `DELETE /users/:id`
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+حذف الحساب **ليس hard delete** للبيانات التشغيلية:
 
-## Stay in touch
+- سجل المستخدم يُخفى (اسم `Deleted user`، بريد `deleted-<id>@deleted.local`، كلمة مرور عشوائية، `deletedAt`) — ولا يمكن استخدام توكنه بعد الحذف.
+- عقارات المستخدم التي لم تُحذف سابقاً تحصل على `deletedAt` (soft-delete) — **لا تُحذف سجلاتها نهائياً**، وتحتفظ العقارات المحذوفة سابقاً بتاريخ حذفها الأصلي.
+- صور العقارات ومستندات إثبات الملكية تُحذف من Cloudinary — من **جميع** عقارات المستخدم بما فيها المحذوفة سابقاً (لا ملفات يتيمة)؛ الفاشل يُسجَّل في `AssetCleanup` لإعادة المحاولة كل 30 دقيقة.
+- سجلات `Contact Requests` و`Reviews` و`Reports` وعقارات المستخدم التاريخية **تبقى محفوظة**.
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+### Listing Verification (تلقائي)
+- Cron يومي 00:00: أي إعلان `status=active` و`deletedAt=null` مرّ على `lastConfirmedAt` أكثر من **7 أيام** → `hidden`.
+- العقارات المحذوفة soft-deleted **مستثناة** من الـ cron؛ `rented` و`hidden` لا يتأثران أبداً.
+- `POST /properties/:id/confirm` يحدّث `lastConfirmedAt` ويعيد `hidden → active` (إلا إن كان `rented`).
 
-## License
+### Ownership Verification
+| Method | Path | الوصف |
+|---|---|---|
+| POST | `/properties/:id/verification-documents` | رفع إثباتات (multipart `documents`، owner فقط) → `pending` |
+| GET | `/properties/verification/pending` | طلبات معلقة + pagination (admin) |
+| GET | `/properties/verification/:propertyId/documents` | روابط موقّعة 15 دقيقة (admin) |
+| POST | `/properties/verification/:propertyId/approve` | قبول → `approved` + إعادة `active` إن كان مخفياً بسبب الرفض |
+| POST | `/properties/verification/:propertyId/reject` | رفض `{reason}` إجباري → `rejected` + إخفاء الإعلان |
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+الحالات: `unsubmitted → pending → approved | rejected`. المالك يعيد التقديم بعد `rejected`.
+
+### Reports (بلاغات العقارات)
+| Method | Path | الوصف |
+|---|---|---|
+| POST | `/reports` | إنشاء بلاغ `{propertyId, reason, details?}` (JWT) — لا يمكن الإبلاغ عن عقارك أو المحذوفة |
+| GET | `/reports` | قائمة بلاغات + فلاتر `status`/`reason` + pagination (**admin**) |
+| GET | `/reports/:id` | بلاغ محدد (**admin**) |
+| POST | `/reports/:id/accept` | قبول بلاغ `{action, note?}` — `HIDE`/`DELETE`/`NONE` (**admin**) |
+| POST | `/reports/:id/reject` | رفض بلاغ `{note?}` (**admin**) |
+
+- أسباب البلاغ (`reason`): `FAKE_LISTING`, `MISLEADING_IMAGES`, `INCORRECT_INFORMATION`, `DUPLICATE_LISTING`, `ALREADY_RENTED`, `OTHER`.
+- حالات البلاغ: `PENDING → ACCEPTED | REJECTED` — لا يمكن مراجعة بلاغ نهائي مرتين.
+- **منع التكرار**: فهرس فريد جزئي على `(reporter, property)` لحالة `PENDING` — بلاغ معلق واحد لكل مستخدم/عقار.
+- لا يمكن للمستخدم الإبلاغ عن عقار يملكه.
+
+#### حماية التزامن في Reports
+- بلاغ واحد لا يُعالَج إلا بطلب واحد: حجز ذري (lease) قبل أي إجراء على العقار، والخاسر يحصل `409` دون أي أثر جانبي.
+- إذا توقف المعالج بعد الحجز، تنتهي صلاحية الـ lease وتستعيده محاولة لاحقة — مع بقاء **نية الإجراء مثبتة** (`processingAction`) على البلاغ، فلا يمكن استبدال `HIDE` بـ `DELETE` مثلاً بعد استعادة الحجز.
+- كتابة العقار نفسها مشروطة برمز الحجز (fencing) — عامل فقد ملكية الحجز لا يستطيع تعديل العقار حتى لو كان داخل العملية.
+- `reject` لا يستطيع رفض بلاغ بدأت معالجته (نية مثبتة) — حتى بعد انتهاء الـ lease.
+
+### Contact Requests (طلبات التواصل)
+| Method | Path | الوصف |
+|---|---|---|
+| POST | `/contact-requests` | طلب تواصل `{propertyId, method}` — `PHONE`/`WHATSAPP`/`IN_PERSON` (JWT) |
+| GET | `/contact-requests/my` | طلباتي + pagination (JWT) |
+| GET | `/contact-requests/:id` | طلب محدد (مقدّم الطلب/المالك/admin) |
+| PATCH | `/contact-requests/:id/contacted` | تعليم كمُتواصَل (المالك/admin) |
+| PATCH | `/contact-requests/:id/confirm` | تأكيد الطلب (المالك/admin) |
+| PATCH | `/contact-requests/:id/cancel` | إلغاء (مقدّم الطلب/admin) |
+
+الحالات: `INITIATED → CONTACTED → CONFIRMED` أو `CANCELLED`. لا يمكن طلب التواصل على عقارك، وطلب واحد نشط لكل (مستخدم، عقار).
+
+### Reviews (المراجعات)
+| Method | Path | الوصف |
+|---|---|---|
+| POST | `/reviews` | مراجعة `{contactRequestId, rating, comment?}` — تتطلب طلب تواصل `CONFIRMED` (JWT) |
+| GET | `/reviews/property/:propertyId` | مراجعات عقار + إحصاء التقييم (عام) |
+| GET | `/reviews/my` | مراجعاتي + pagination (JWT) |
+| GET | `/reviews/:id` | مراجعة محددة (عام) |
+| PATCH | `/reviews/:id` | تعديل (الكاتب/admin) |
+| DELETE | `/reviews/:id` | حذف (الكاتب/admin) |
+
+`rating` من 1 إلى 5؛ مراجعة واحدة فقط لكل طلب تواصل.
+
+### Health
+| Method | Path | الوصف |
+|---|---|---|
+| GET | `/health` | فحص حالة الخدمة |
+| GET | `/` | رسالة ترحيبية |
+
+## 12. رفع الصور والمستندات
+
+### صور الإعلانات (`images` في POST/PATCH /properties)
+- multipart/form-data، حقل `images` — حتى **10 ملفات**
+- كل ملف ≤ **5MB**
+- MIME `image/*` + **فحص magic bytes** (JPEG/PNG/GIF/WEBP/BMP) — MIME مزيّف يُرفض
+- exceeding الحدود: `413` للحجم، `400` للعدد/النوع
+- PATCH مع ملفات جديدة يستبدل القديمة ويحذفها من Cloudinary؛ `clearImages=true` (بدون ملفات) يمسح الكل
+
+### مستندات إثبات الملكية (`documents`)
+- حتى **5 ملفات**، كل ملف ≤ **10MB**
+- PDF أو صور فقط (MIME + magic bytes)
+- تخزين `authenticated` في `shafaf/verifications` — **لا روابط عامة**؛ الوصول فقط عبر روابط موقّعة 15 دقيقة لـ admin
+- المستندات لا تظهر في أي استجابة عامة
+
+## 13. حالات الإعلان `status`
+
+| الحالة | المعنى |
+|---|---|
+| `active` | ظاهر في البحث العام |
+| `hidden` | مخفي — بإخفاء cron (7 أيام بلا تأكيد)، رفض التحقق، أو بلاغ مقبول (`hiddenByReport`) |
+| `rented` | مستأجَر — لا يختفي بـ cron ولا يعود active بالـ confirm |
+
+## 14. Pagination والبحث والفلاتر
+
+كل قوائم تدعم `page` (افتراضي 1)، `limit` (1–100، افتراضي 10)، وتُرجع:
+
+```json
+{ "data": [...], "meta": { "page": 1, "limit": 10, "total": 0, "totalPages": 0 } }
+```
+
+على `GET /properties` و`/properties/my` و`/properties/verification/pending` و`/contact-requests/my` و`/reviews/my` و`/reviews/property/:propertyId`:
+
+| Param | الوصف |
+|---|---|
+| `search` | بحث نصي في `title`/`description` (regex آمن) |
+| `propertyType` | `student` أو `family` |
+| `neighborhood` | `الزقزقانية` أو `الدعتور` |
+| `minPrice` / `maxPrice` | نطاق السعر بالليرة السورية (SYP) |
+| `sortBy` / `sortOrder` | `price`/`createdAt`/`title` + `asc`/`desc` |
+| `filters[...]` | equality على الحقول المسموحة فقط (whitelist) |
+
+ملاحظات أمنية: `GET /properties` يفرض `status=active` دائماً — لا يمكن تجاوزه؛ `filters` لا تقبل حقولاً خارج whitelist؛ العملة الوحيدة المقبولة `SYP`.

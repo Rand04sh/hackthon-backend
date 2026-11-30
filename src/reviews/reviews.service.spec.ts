@@ -166,6 +166,16 @@ describe('ReviewsService', () => {
       expect(reviewModel.create).not.toHaveBeenCalled();
     });
 
+    it('rejects when the property is soft-deleted', async () => {
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+      await expect(service.create(dto, USER_ID)).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(reviewModel.create).not.toHaveBeenCalled();
+    });
+
     it('rejects when the reviewer is the property owner', async () => {
       propertiesService.findExisting.mockResolvedValue({
         owner: new Types.ObjectId(USER_ID),
@@ -270,7 +280,7 @@ describe('ReviewsService', () => {
       const result = await service.findByProperty(PROPERTY_ID, query);
 
       expect(reviewModel.find).toHaveBeenCalledWith(
-        expect.objectContaining({ property: PROPERTY_ID }),
+        expect.objectContaining({ property: expect.any(Types.ObjectId) }),
       );
       expect(result.data).toHaveLength(1);
       expect(result.meta.avgRating).toBe(4.5);
@@ -293,30 +303,16 @@ describe('ReviewsService', () => {
       expect(result.meta.totalReviews).toBe(0);
     });
 
-    it('keeps reviews and stats accessible for a soft-deleted property', async () => {
-      propertiesService.findExisting.mockResolvedValue({
-        _id: PROPERTY_ID,
-        deletedAt: new Date(),
-      });
-      reviewModel.find.mockReturnValue({
-        sort: vi.fn().mockReturnThis(),
-        skip: vi.fn().mockReturnThis(),
-        limit: vi.fn().mockReturnThis(),
-        populate: vi.fn().mockReturnThis(),
-        lean: vi.fn().mockResolvedValue([populatedReview]),
-      });
-      reviewModel.countDocuments.mockResolvedValue(1);
-      reviewModel.aggregate.mockResolvedValue([{ avg: 5, count: 1 }]);
+    it('rejects reviews for a soft-deleted property', async () => {
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
 
-      const result = await service.findByProperty(PROPERTY_ID, {
-        page: 1,
-        limit: 10,
-        sortOrder: 'desc',
-      });
-
-      expect(result.data).toHaveLength(1);
-      expect(result.meta.avgRating).toBe(5);
-      expect(result.meta.totalReviews).toBe(1);
+      await expect(service.findByProperty(PROPERTY_ID, query)).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(reviewModel.find).not.toHaveBeenCalled();
+      expect(reviewModel.aggregate).not.toHaveBeenCalled();
     });
 
     it('rejects unknown properties', async () => {
@@ -347,13 +343,19 @@ describe('ReviewsService', () => {
       });
 
       expect(reviewModel.find).toHaveBeenCalledWith(
-        expect.objectContaining({ user: USER_ID }),
+        expect.objectContaining({ user: new Types.ObjectId(USER_ID) }),
       );
       expect(result.data).toHaveLength(1);
     });
   });
 
   describe('findOne', () => {
+    beforeEach(() => {
+      propertiesService.findExisting.mockResolvedValue({
+        _id: PROPERTY_ID,
+      });
+    });
+
     it('returns a populated review', async () => {
       reviewModel.findById.mockReturnValue({
         populate: vi.fn().mockResolvedValue(undefined),
@@ -366,6 +368,20 @@ describe('ReviewsService', () => {
 
     it('throws NotFoundException for missing reviews', async () => {
       reviewModel.findById.mockResolvedValue(null);
+      await expect(service.findOne(REVIEW_ID)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('throws NotFoundException when the review property is soft-deleted', async () => {
+      reviewModel.findById.mockReturnValue({
+        populate: vi.fn().mockResolvedValue(undefined),
+        toObject: () => populatedReview,
+      });
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+
       await expect(service.findOne(REVIEW_ID)).rejects.toThrow(
         NotFoundException,
       );

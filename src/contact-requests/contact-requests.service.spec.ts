@@ -205,7 +205,7 @@ describe('ContactRequestsService', () => {
       });
 
       expect(contactRequestModel.find).toHaveBeenCalledWith(
-        expect.objectContaining({ user: USER_ID }),
+        expect.objectContaining({ user: new Types.ObjectId(USER_ID) }),
       );
       expect(result.data).toHaveLength(1);
       expect(result.meta.total).toBe(1);

@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Types } from 'mongoose';
+import { AssetCleanupService } from '../cloudinary/asset-cleanup.service.js';
 import { CloudinaryService } from '../cloudinary/cloudinary.service.js';
 import { ROLES } from '../common/constants/roles.constants.js';
 import { UsersService } from '../users/users.service.js';
@@ -17,6 +18,7 @@ import { PropertiesService } from './properties.service.js';
 const VALID_ID = '64b64c5f2f1a2b3c4d5e6f70';
 const OWNER_ID = '64b64c5f2f1a2b3c4d5e6f71';
 const OTHER_ID = '64b64c5f2f1a2b3c4d5e6f72';
+const REPORT_ID_FOR_FENCE = '64b64c5f2f1a2b3c4d5e6f99';
 
 const createDto = {
   title: 'سكن طلابي مفروش',
@@ -33,6 +35,7 @@ describe('PropertiesService', () => {
     find: vi.fn(),
     findById: vi.fn(),
     findOneAndUpdate: vi.fn(),
+    updateOne: vi.fn(),
     countDocuments: vi.fn(),
   };
 
@@ -43,6 +46,10 @@ describe('PropertiesService', () => {
   const cloudinaryService = {
     uploadImage: vi.fn(),
     deleteImage: vi.fn(),
+  };
+
+  const assetCleanupService = {
+    recordPendingAssets: vi.fn(),
   };
 
   const queryChain = () => {
@@ -73,6 +80,10 @@ describe('PropertiesService', () => {
         {
           provide: CloudinaryService,
           useValue: cloudinaryService,
+        },
+        {
+          provide: AssetCleanupService,
+          useValue: assetCleanupService,
         },
       ],
     }).compile();
@@ -286,6 +297,34 @@ describe('PropertiesService', () => {
       expect(filter).toEqual({ status: 'active', deletedAt: null });
     });
 
+    it('strips verification internals from public list results', async () => {
+      const chain = queryChain();
+      chain.lean.mockResolvedValue([
+        {
+          _id: VALID_ID,
+          status: 'active',
+          verificationStatus: 'approved',
+          verificationDocuments: [{ publicId: 'secret-doc' }],
+          verificationRejectionReason: 'admin note',
+          verificationReviewedBy: OTHER_ID,
+          verificationReviewedAt: new Date(),
+          hiddenByVerificationRejection: true,
+        },
+      ]);
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(1);
+
+      const result = await service.findAll({ page: 1, limit: 10 } as never);
+
+      const item = result.data[0] as Record<string, unknown>;
+      expect(item.verificationStatus).toBe('approved');
+      expect(item).not.toHaveProperty('verificationDocuments');
+      expect(item).not.toHaveProperty('verificationRejectionReason');
+      expect(item).not.toHaveProperty('verificationReviewedBy');
+      expect(item).not.toHaveProperty('verificationReviewedAt');
+      expect(item).not.toHaveProperty('hiddenByVerificationRejection');
+    });
+
     it('populates only the owner name, not sensitive fields', async () => {
       const chain = queryChain();
       propertyModel.find.mockReturnValue(chain);
@@ -319,6 +358,150 @@ describe('PropertiesService', () => {
         }),
       );
       expect(chain.sort).toHaveBeenCalledWith({ price: -1 });
+    });
+  });
+
+  describe('findMyProperties', () => {
+    it('returns only properties owned by the given user, with no status filter', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(3);
+
+      const result = await service.findMyProperties(
+        { page: 1, limit: 10 } as never,
+        OWNER_ID,
+      );
+
+      expect(propertyModel.find).toHaveBeenCalledWith({
+        owner: expect.any(Types.ObjectId),
+        deletedAt: null,
+      });
+      const filter = propertyModel.find.mock.calls[0][0] as Record<
+        string,
+        unknown
+      >;
+      expect(String(filter.owner)).toBe(OWNER_ID);
+      expect(filter).not.toHaveProperty('status');
+      expect(result.meta).toEqual({
+        page: 1,
+        limit: 10,
+        total: 3,
+        totalPages: 1,
+      });
+    });
+
+    it('scopes results to a different owner when a different user asks', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findMyProperties({ page: 1, limit: 10 } as never, OTHER_ID);
+
+      const filter = propertyModel.find.mock.calls[0][0] as Record<
+        string,
+        unknown
+      >;
+      expect(String(filter.owner)).toBe(OTHER_ID);
+    });
+
+    it('sorts by newest first by default', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findMyProperties({ page: 1, limit: 10 } as never, OWNER_ID);
+
+      expect(chain.sort).toHaveBeenCalledWith({ createdAt: -1 });
+    });
+
+    it('honours explicit sort and property filters', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findMyProperties(
+        {
+          page: 1,
+          limit: 10,
+          propertyType: 'family',
+          neighborhood: 'الدعتور',
+          minPrice: 1000,
+          maxPrice: 9000,
+          sortBy: 'price',
+          sortOrder: 'asc',
+        } as never,
+        OWNER_ID,
+      );
+
+      expect(propertyModel.find).toHaveBeenCalledWith({
+        propertyType: 'family',
+        neighborhood: 'الدعتور',
+        price: { $gte: 1000, $lte: 9000 },
+        owner: expect.any(Types.ObjectId),
+        deletedAt: null,
+      });
+      expect(chain.sort).toHaveBeenCalledWith({ price: 1 });
+    });
+
+    it('paginates using page and limit', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(25);
+
+      const result = await service.findMyProperties(
+        { page: 3, limit: 10 } as never,
+        OWNER_ID,
+      );
+
+      expect(chain.skip).toHaveBeenCalledWith(20);
+      expect(chain.limit).toHaveBeenCalledWith(10);
+      expect(result.meta).toEqual({
+        page: 3,
+        limit: 10,
+        total: 25,
+        totalPages: 3,
+      });
+    });
+
+    it('populates only the owner name', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findMyProperties({ page: 1, limit: 10 } as never, OWNER_ID);
+
+      expect(chain.populate).toHaveBeenCalledWith('owner', 'name');
+    });
+
+    it('keeps verification details visible to the owner in findMyProperties', async () => {
+      const chain = queryChain();
+      chain.lean.mockResolvedValue([
+        {
+          _id: VALID_ID,
+          status: 'hidden',
+          verificationStatus: 'rejected',
+          verificationRejectionReason: 'blurry scan',
+          verificationDocuments: [{ publicId: 'own-doc' }],
+        },
+      ]);
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(1);
+
+      const result = await service.findMyProperties(
+        { page: 1, limit: 10 } as never,
+        OWNER_ID,
+      );
+
+      const item = result.data[0] as Record<string, unknown>;
+      expect(item.verificationStatus).toBe('rejected');
+      expect(item.verificationRejectionReason).toBe('blurry scan');
+    });
+
+    it('rejects an invalid owner id', async () => {
+      await expect(
+        service.findMyProperties({ page: 1, limit: 10 } as never, 'bad-id'),
+      ).rejects.toThrow(BadRequestException);
+      expect(propertyModel.find).not.toHaveBeenCalled();
     });
   });
 
@@ -363,6 +546,29 @@ describe('PropertiesService', () => {
       );
     });
 
+    it('strips verification internals from the public single-property response', async () => {
+      mockFindByIdLean({
+        _id: VALID_ID,
+        status: 'active',
+        verificationDocuments: [{ publicId: 'secret-doc' }],
+        verificationRejectionReason: 'admin note',
+        verificationReviewedBy: OTHER_ID,
+        verificationReviewedAt: new Date(),
+        hiddenByVerificationRejection: true,
+      });
+
+      const result = (await service.findOne(VALID_ID)) as Record<
+        string,
+        unknown
+      >;
+
+      expect(result).not.toHaveProperty('verificationDocuments');
+      expect(result).not.toHaveProperty('verificationRejectionReason');
+      expect(result).not.toHaveProperty('verificationReviewedBy');
+      expect(result).not.toHaveProperty('verificationReviewedAt');
+      expect(result).not.toHaveProperty('hiddenByVerificationRejection');
+    });
+
     it('throws NotFoundException for a deleted property', async () => {
       mockFindByIdLean({
         _id: VALID_ID,
@@ -394,17 +600,31 @@ describe('PropertiesService', () => {
   });
 
   describe('findExisting', () => {
-    it('returns a property regardless of status or deletion', async () => {
-      const deleted = {
+    it('returns a property regardless of status', async () => {
+      const hidden = {
         _id: VALID_ID,
-        status: 'active',
-        deletedAt: new Date(),
+        status: 'hidden',
+        deletedAt: undefined,
       };
       propertyModel.findById.mockReturnValue({
-        lean: vi.fn().mockResolvedValue(deleted),
+        lean: vi.fn().mockResolvedValue(hidden),
       });
 
-      await expect(service.findExisting(VALID_ID)).resolves.toEqual(deleted);
+      await expect(service.findExisting(VALID_ID)).resolves.toEqual(hidden);
+    });
+
+    it('throws NotFoundException for a soft-deleted property', async () => {
+      propertyModel.findById.mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          _id: VALID_ID,
+          status: 'active',
+          deletedAt: new Date(),
+        }),
+      });
+
+      await expect(service.findExisting(VALID_ID)).rejects.toThrow(
+        NotFoundException,
+      );
     });
 
     it('throws NotFoundException when the property does not exist', async () => {
@@ -474,6 +694,35 @@ describe('PropertiesService', () => {
       );
     });
 
+    it('ignores client attempts to forge verification fields', async () => {
+      const doc = buildDoc(OWNER_ID);
+      propertyModel.findById.mockResolvedValue(doc);
+
+      const maliciousDto = {
+        title: 'New title',
+        verificationStatus: 'approved',
+        verificationDocuments: [{ publicId: 'fake' }],
+        verificationReviewedBy: OTHER_ID,
+      } as never;
+
+      await service.update(VALID_ID, maliciousDto, ownerUser);
+
+      expect(doc.set).toHaveBeenCalledWith('title', 'New title');
+      expect(doc.set).toHaveBeenCalledTimes(1);
+      expect(doc.set).not.toHaveBeenCalledWith(
+        'verificationStatus',
+        expect.anything(),
+      );
+      expect(doc.set).not.toHaveBeenCalledWith(
+        'verificationDocuments',
+        expect.anything(),
+      );
+      expect(doc.set).not.toHaveBeenCalledWith(
+        'verificationReviewedBy',
+        expect.anything(),
+      );
+    });
+
     it('lets an admin update any property', async () => {
       propertyModel.findById.mockResolvedValue(buildDoc(OWNER_ID));
 
@@ -501,6 +750,86 @@ describe('PropertiesService', () => {
           role: ROLES.USER,
         }),
       ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  describe('markAsRented', () => {
+    const ownerUser = { id: OWNER_ID, role: ROLES.USER };
+    const adminUser = { id: OTHER_ID, role: ROLES.ADMIN };
+
+    const buildDoc = (status: string) => ({
+      owner: new Types.ObjectId(OWNER_ID),
+      status,
+      save: vi.fn().mockResolvedValue(undefined),
+      toObject: vi.fn().mockReturnValue({ _id: VALID_ID, status: 'rented' }),
+      set: vi.fn(),
+      deleteOne: vi.fn(),
+    });
+
+    it('marks an active property as rented', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.markAsRented(VALID_ID, ownerUser);
+
+      expect(doc.status).toBe('rented');
+      expect(doc.save).toHaveBeenCalledTimes(1);
+      expect(doc.set).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin mark any active property as rented', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.markAsRented(VALID_ID, adminUser);
+
+      expect(doc.status).toBe('rented');
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects an already rented property with Conflict', async () => {
+      const doc = buildDoc('rented');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await expect(service.markAsRented(VALID_ID, ownerUser)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(doc.save).not.toHaveBeenCalled();
+      expect(doc.status).toBe('rented');
+    });
+
+    it('rejects a hidden property with Conflict', async () => {
+      const doc = buildDoc('hidden');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await expect(service.markAsRented(VALID_ID, ownerUser)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(doc.save).not.toHaveBeenCalled();
+      expect(doc.status).toBe('hidden');
+    });
+
+    it('throws NotFoundException when the property does not exist', async () => {
+      propertyModel.findById.mockResolvedValue(null);
+
+      await expect(service.markAsRented(VALID_ID, ownerUser)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('forbids a non-owner non-admin', async () => {
+      propertyModel.findById.mockResolvedValue(buildDoc('active'));
+
+      await expect(
+        service.markAsRented(VALID_ID, { id: OTHER_ID, role: ROLES.USER }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('throws BadRequestException for an invalid id', async () => {
+      await expect(
+        service.markAsRented('not-an-id', ownerUser),
+      ).rejects.toThrow(BadRequestException);
+      expect(propertyModel.findById).not.toHaveBeenCalled();
     });
   });
 
@@ -585,6 +914,112 @@ describe('PropertiesService', () => {
       );
       expect(propertyModel.findById).not.toHaveBeenCalled();
     });
+
+    it('adds fencing conditions to the delete update when a fence is given', async () => {
+      const doc = buildDoc(OWNER_ID);
+      propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({ _id: VALID_ID });
+      const fence = {
+        reportId: REPORT_ID_FOR_FENCE,
+        token: new Types.ObjectId(),
+      };
+
+      await service.remove(VALID_ID, adminUser, fence);
+
+      const [filter] = propertyModel.findOneAndUpdate.mock.calls[0];
+      expect(filter[`reportClaims.${REPORT_ID_FOR_FENCE}.token`]).toEqual(
+        fence.token,
+      );
+      expect(filter[`reportClaims.${REPORT_ID_FOR_FENCE}.until`]).toEqual({
+        $gt: expect.any(Date),
+      });
+    });
+
+    it('throws ConflictException when the fenced delete matches nothing and property is not deleted', async () => {
+      const doc = buildDoc(OWNER_ID);
+      propertyModel.findById
+        .mockResolvedValueOnce(doc)
+        .mockResolvedValue({ ...doc, deletedAt: undefined });
+      propertyModel.findOneAndUpdate.mockResolvedValue(null);
+
+      await expect(
+        service.remove(VALID_ID, adminUser, {
+          reportId: REPORT_ID_FOR_FENCE,
+          token: new Types.ObjectId(),
+        }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('treats a raced delete as idempotent even with a fence', async () => {
+      const doc = buildDoc(OWNER_ID);
+      propertyModel.findById
+        .mockResolvedValueOnce(doc)
+        .mockResolvedValue({ ...doc, deletedAt: new Date() });
+      propertyModel.findOneAndUpdate.mockResolvedValue(null);
+
+      const result = await service.remove(VALID_ID, adminUser, {
+        reportId: REPORT_ID_FOR_FENCE,
+        token: new Types.ObjectId(),
+      });
+
+      expect(result).toEqual({ deleted: true });
+    });
+  });
+
+  describe('report claim mirror', () => {
+    const REPORT_ID = REPORT_ID_FOR_FENCE;
+    const token = new Types.ObjectId();
+    const until = new Date(Date.now() + 60_000);
+
+    it('syncReportClaim only writes when the slot is free or already ours', async () => {
+      propertyModel.updateOne.mockResolvedValue({ matchedCount: 1 });
+
+      const result = await service.syncReportClaim(
+        VALID_ID,
+        REPORT_ID,
+        token,
+        until,
+      );
+
+      expect(result).toBe(true);
+      const [filter, update] = propertyModel.updateOne.mock.calls[0];
+      expect(filter.$or).toEqual([
+        { [`reportClaims.${REPORT_ID}`]: { $exists: false } },
+        { [`reportClaims.${REPORT_ID}.token`]: token },
+        { [`reportClaims.${REPORT_ID}.until`]: { $lt: expect.any(Date) } },
+      ]);
+      expect(update.$set[`reportClaims.${REPORT_ID}`]).toEqual({
+        token,
+        until,
+      });
+    });
+
+    it('syncReportClaim returns false when another token owns the slot', async () => {
+      propertyModel.updateOne.mockResolvedValue({ matchedCount: 0 });
+
+      const result = await service.syncReportClaim(
+        VALID_ID,
+        REPORT_ID,
+        token,
+        until,
+      );
+
+      expect(result).toBe(false);
+    });
+
+    it('clearReportClaim only removes the mirror when it holds our token', async () => {
+      propertyModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      await service.clearReportClaim(VALID_ID, REPORT_ID, token);
+
+      expect(propertyModel.updateOne).toHaveBeenCalledWith(
+        {
+          _id: VALID_ID,
+          [`reportClaims.${REPORT_ID}.token`]: token,
+        },
+        { $unset: { [`reportClaims.${REPORT_ID}`]: 1 } },
+      );
+    });
   });
 
   describe('confirm', () => {
@@ -659,6 +1094,232 @@ describe('PropertiesService', () => {
       expect(doc.save).not.toHaveBeenCalled();
       expect(doc.status).toBe('rented');
     });
+
+    it('rejects confirming a property hidden by a report', async () => {
+      const doc = { ...buildDoc('hidden'), hiddenByReport: true };
+      propertyModel.findById.mockResolvedValue(doc);
+      const previousConfirmedAt = doc.lastConfirmedAt;
+
+      await expect(service.confirm(VALID_ID, ownerUser)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(doc.save).not.toHaveBeenCalled();
+      expect(doc.status).toBe('hidden');
+      expect(doc.lastConfirmedAt).toBe(previousConfirmedAt);
+    });
+
+    it('still confirms a property hidden by the cron (no report flag)', async () => {
+      const doc = { ...buildDoc('hidden'), hiddenByReport: false };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.confirm(VALID_ID, ownerUser);
+
+      expect(doc.status).toBe('active');
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('still confirms a property hidden by verification rejection', async () => {
+      const doc = {
+        ...buildDoc('hidden'),
+        hiddenByReport: false,
+        hiddenByVerificationRejection: true,
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.confirm(VALID_ID, ownerUser);
+
+      expect(doc.status).toBe('active');
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('hideAsAdmin', () => {
+    const buildDoc = (status: string, extra: Record<string, unknown> = {}) => ({
+      _id: new Types.ObjectId(VALID_ID),
+      owner: new Types.ObjectId(OWNER_ID),
+      status,
+      deletedAt: undefined as Date | undefined,
+      hiddenByReport: false,
+      save: vi.fn().mockResolvedValue(undefined),
+      toObject: vi.fn().mockReturnValue({ _id: VALID_ID, status }),
+      ...extra,
+    });
+
+    it('hides an active property and sets hiddenByReport when requested', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID, status: 'hidden' }),
+      });
+
+      await service.hideAsAdmin(VALID_ID, true);
+
+      expect(propertyModel.findOneAndUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          _id: expect.anything(),
+          status: 'active',
+          deletedAt: null,
+        }),
+        { $set: { status: 'hidden', hiddenByReport: true } },
+        { new: true },
+      );
+      expect(doc.save).not.toHaveBeenCalled();
+    });
+
+    it('hides without the flag when not requested', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID, status: 'hidden' }),
+      });
+
+      await service.hideAsAdmin(VALID_ID);
+
+      expect(propertyModel.findOneAndUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'active' }),
+        { $set: { status: 'hidden' } },
+        { new: true },
+      );
+    });
+
+    it('adds fencing conditions to the hide update when a fence is given', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID, status: 'hidden' }),
+      });
+      const fence = {
+        reportId: REPORT_ID_FOR_FENCE,
+        token: new Types.ObjectId(),
+      };
+
+      await service.hideAsAdmin(VALID_ID, true, fence);
+
+      const [filter] = propertyModel.findOneAndUpdate.mock.calls[0];
+      expect(filter[`reportClaims.${REPORT_ID_FOR_FENCE}.token`]).toEqual(
+        fence.token,
+      );
+      expect(filter[`reportClaims.${REPORT_ID_FOR_FENCE}.until`]).toEqual({
+        $gt: expect.any(Date),
+      });
+    });
+
+    it('throws ConflictException when the fenced hide update matches nothing', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue(null);
+
+      await expect(
+        service.hideAsAdmin(VALID_ID, true, {
+          reportId: REPORT_ID_FOR_FENCE,
+          token: new Types.ObjectId(),
+        }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('does not set the flag on an already-hidden property', async () => {
+      const doc = buildDoc('hidden');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.hideAsAdmin(VALID_ID, true);
+
+      expect(doc.hiddenByReport).toBe(false);
+      expect(doc.save).not.toHaveBeenCalled();
+    });
+
+    it('leaves a rented property untouched', async () => {
+      const doc = buildDoc('rented');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.hideAsAdmin(VALID_ID, true);
+
+      expect(doc.status).toBe('rented');
+      expect(doc.hiddenByReport).toBe(false);
+      expect(doc.save).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException for a deleted property', async () => {
+      propertyModel.findById.mockResolvedValue(
+        buildDoc('active', { deletedAt: new Date() }),
+      );
+
+      await expect(service.hideAsAdmin(VALID_ID, true)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+  });
+
+  describe('unhide', () => {
+    const adminUser = { id: OTHER_ID, role: ROLES.ADMIN };
+    const ownerUser = { id: OWNER_ID, role: ROLES.USER };
+
+    const buildDoc = (status: string, extra: Record<string, unknown> = {}) => ({
+      owner: new Types.ObjectId(OWNER_ID),
+      status,
+      deletedAt: undefined as Date | undefined,
+      hiddenByReport: true,
+      save: vi.fn().mockResolvedValue(undefined),
+      toObject: vi.fn().mockReturnValue({ _id: VALID_ID, status: 'active' }),
+      ...extra,
+    });
+
+    it('restores a report-hidden property to active for an admin', async () => {
+      const doc = buildDoc('hidden');
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.unhide(VALID_ID, adminUser);
+
+      expect(doc.status).toBe('active');
+      expect(doc.hiddenByReport).toBe(false);
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('forbids the owner and any non-admin', async () => {
+      await expect(service.unhide(VALID_ID, ownerUser)).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(propertyModel.findById).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException for a missing property', async () => {
+      propertyModel.findById.mockResolvedValue(null);
+
+      await expect(service.unhide(VALID_ID, adminUser)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('throws NotFoundException for a deleted property', async () => {
+      propertyModel.findById.mockResolvedValue(
+        buildDoc('hidden', { deletedAt: new Date() }),
+      );
+
+      await expect(service.unhide(VALID_ID, adminUser)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('conflicts when the property was not hidden by a report', async () => {
+      propertyModel.findById.mockResolvedValue(
+        buildDoc('hidden', { hiddenByReport: false }),
+      );
+
+      await expect(service.unhide(VALID_ID, adminUser)).rejects.toThrow(
+        ConflictException,
+      );
+    });
+
+    it('conflicts on an active or rented property', async () => {
+      propertyModel.findById.mockResolvedValue(buildDoc('active'));
+      await expect(service.unhide(VALID_ID, adminUser)).rejects.toThrow(
+        ConflictException,
+      );
+
+      propertyModel.findById.mockResolvedValue(buildDoc('rented'));
+      await expect(service.unhide(VALID_ID, adminUser)).rejects.toThrow(
+        ConflictException,
+      );
+    });
   });
 
   describe('images', () => {
@@ -727,6 +1388,94 @@ describe('PropertiesService', () => {
         { url: uploaded.secureUrl, publicId: uploaded.publicId },
       ]);
       expect(cloudinaryService.deleteImage).toHaveBeenCalledWith('old-id');
+    });
+
+    it('records a pending cleanup asset when old-image deletion fails on update', async () => {
+      const oldImage = { url: 'old-url', publicId: 'old-id' };
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [oldImage],
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockRejectedValue(new Error('cloudinary down'));
+      assetCleanupService.recordPendingAssets.mockResolvedValue(undefined);
+
+      const result = await service.update(VALID_ID, {} as never, ownerUser, [
+        file,
+      ]);
+
+      expect(result._id).toBe(VALID_ID);
+      expect(assetCleanupService.recordPendingAssets).toHaveBeenCalledWith([
+        { publicId: 'old-id', resourceType: 'image' },
+      ]);
+    });
+
+    it('does not record a pending asset when deletion returns not found', async () => {
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [{ url: 'u', publicId: 'pid' }],
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      // deleteImage resolves {deleted:false} for 'not found' — not a failure.
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: false });
+
+      await service.update(VALID_ID, {} as never, ownerUser, [file]);
+
+      expect(cloudinaryService.deleteImage).toHaveBeenCalledWith('pid');
+      expect(assetCleanupService.recordPendingAssets).not.toHaveBeenCalled();
+    });
+
+    it('does not record a pending asset when deletion succeeds', async () => {
+      const oldImage = { url: 'old-url', publicId: 'old-id' };
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [oldImage],
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: true });
+
+      await service.update(VALID_ID, {} as never, ownerUser, [file]);
+
+      expect(assetCleanupService.recordPendingAssets).not.toHaveBeenCalled();
+    });
+
+    it('keeps the update successful when recording the pending asset fails', async () => {
+      const oldImage = { url: 'old-url', publicId: 'old-id' };
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [oldImage],
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockRejectedValue(new Error('cloudinary down'));
+      assetCleanupService.recordPendingAssets.mockRejectedValue(
+        new Error('mongo down'),
+      );
+
+      const result = await service.update(VALID_ID, {} as never, ownerUser, [
+        file,
+      ]);
+
+      expect(result._id).toBe(VALID_ID);
     });
 
     it('keeps old images when update has no new files', async () => {

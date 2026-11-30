@@ -20,6 +20,12 @@ export class User {
 
   @Prop()
   deletedAt?: Date;
+
+  // Set only by the admin bootstrap CLI. The unique partial index below is
+  // the hard guarantee that at most one bootstrap admin can ever exist —
+  // it holds even if the bootstrap lock is lost to a stalled process.
+  @Prop({ select: false })
+  bootstrapped?: string;
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);
@@ -29,3 +35,15 @@ UserSchema.pre('save', async function () {
     this.password = await hashPassword(this.password);
   }
 });
+
+// At most one non-deleted bootstrap admin. `deletedAt: null` matches docs
+// where the field is missing, so soft-deleted admins stop blocking a future
+// re-bootstrap while active ones always collide.
+UserSchema.index(
+  { bootstrapped: 1 },
+  {
+    name: 'unique_bootstrap_admin',
+    unique: true,
+    partialFilterExpression: { bootstrapped: 'first-admin', deletedAt: null },
+  },
+);

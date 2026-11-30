@@ -1,0 +1,326 @@
+import { INestApplication } from '@nestjs/common';
+import { getModelToken } from '@nestjs/mongoose';
+import type { Model } from 'mongoose';
+import request from 'supertest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { ListingVerificationService } from '../../src/properties/listing-verification.service.js';
+import { Property } from '../../src/properties/schemas/property.schema.js';
+import {
+  attachProperty,
+  authHeader,
+  clearDatabase,
+  closeTestApp,
+  createTestApp,
+  makeAdmin,
+  PDF_BUFFER,
+  propertyFields,
+  seedAndToken,
+  TestContext,
+} from './test-app.js';
+
+const EIGHT_DAYS_MS = 8 * 24 * 60 * 60 * 1000;
+
+describe('Verification flows (integration)', () => {
+  let ctx: TestContext;
+  let app: INestApplication;
+
+  beforeAll(async () => {
+    ctx = await createTestApp();
+    app = ctx.app;
+  });
+
+  beforeEach(async () => {
+    await clearDatabase(app);
+  });
+
+  afterAll(async () => {
+    await closeTestApp(ctx);
+  });
+
+  async function createProperty(token: string, title = 'شقة للإيجار') {
+    const res = await attachProperty(
+      request(app.getHttpServer()).post('/properties').set(authHeader(token)),
+      propertyFields({ title }),
+    ).expect(201);
+    return res.body as { _id: string; status: string };
+  }
+
+  function submitDocuments(token: string, propertyId: string) {
+    return request(app.getHttpServer())
+      .post(`/properties/${propertyId}/verification-documents`)
+      .set(authHeader(token))
+      .attach('documents', PDF_BUFFER, {
+        filename: 'proof.pdf',
+        contentType: 'application/pdf',
+      });
+  }
+
+  describe('listing verification (7-day reconfirmation)', () => {
+    it('hides active listings whose lastConfirmedAt is older than 7 days', async () => {
+      const { token } = await seedAndToken(app, 'expire@test.dev');
+      const property = await createProperty(token);
+
+      const propertyModel = app.get<Model<Property>>(
+        getModelToken(Property.name),
+      );
+      await propertyModel.updateOne(
+        { _id: property._id },
+        { $set: { lastConfirmedAt: new Date(Date.now() - EIGHT_DAYS_MS) } },
+      );
+
+      const service = app.get(ListingVerificationService);
+      const hidden = await service.hideExpiredListings();
+      expect(hidden).toBe(1);
+
+      await request(app.getHttpServer())
+        .get(`/properties/${property._id}`)
+        .expect(404);
+      const list = await request(app.getHttpServer()).get('/properties');
+      expect(list.body.data).toHaveLength(0);
+    });
+
+    it('does not hide recently confirmed or rented listings', async () => {
+      const { token } = await seedAndToken(app, 'fresh@test.dev');
+      const recent = await createProperty(token, 'حديث');
+      const rented = await createProperty(token, 'مؤجر');
+      await request(app.getHttpServer())
+        .patch(`/properties/${rented._id}/rent`)
+        .set(authHeader(token))
+        .expect(200);
+
+      const propertyModel = app.get<Model<Property>>(
+        getModelToken(Property.name),
+      );
+      await propertyModel.updateOne(
+        { _id: { $in: [recent._id, rented._id] } },
+        { $set: { lastConfirmedAt: new Date(Date.now() - EIGHT_DAYS_MS) } },
+      );
+
+      const service = app.get(ListingVerificationService);
+      const hidden = await service.hideExpiredListings();
+      // Only the active+expired one is hidden; rented is untouched.
+      expect(hidden).toBe(1);
+
+      await request(app.getHttpServer())
+        .get(`/properties/${recent._id}`)
+        .expect(404);
+      const my = await request(app.getHttpServer())
+        .get('/properties/my')
+        .set(authHeader(token));
+      const byId = my.body.data.find(
+        (p: { _id: string }) => p._id === rented._id,
+      );
+      expect(byId.status).toBe('rented');
+    });
+
+    it('owner confirm reactivates a hidden listing and refreshes lastConfirmedAt', async () => {
+      const { token } = await seedAndToken(app, 'confirm@test.dev');
+      const property = await createProperty(token);
+
+      const propertyModel = app.get<Model<Property>>(
+        getModelToken(Property.name),
+      );
+      await propertyModel.updateOne(
+        { _id: property._id },
+        {
+          $set: {
+            status: 'hidden',
+            lastConfirmedAt: new Date(Date.now() - EIGHT_DAYS_MS),
+          },
+        },
+      );
+
+      const res = await request(app.getHttpServer())
+        .post(`/properties/${property._id}/confirm`)
+        .set(authHeader(token))
+        .expect(201);
+      expect(res.body.status).toBe('active');
+
+      const doc = await propertyModel.findById(property._id).lean();
+      expect(doc?.lastConfirmedAt.getTime()).toBeGreaterThan(
+        Date.now() - 60_000,
+      );
+    });
+
+    it('rejects confirming a rented property with 409', async () => {
+      const { token } = await seedAndToken(app, 'rentconfirm@test.dev');
+      const property = await createProperty(token);
+      await request(app.getHttpServer())
+        .patch(`/properties/${property._id}/rent`)
+        .set(authHeader(token))
+        .expect(200);
+      await request(app.getHttpServer())
+        .post(`/properties/${property._id}/confirm`)
+        .set(authHeader(token))
+        .expect(409);
+    });
+  });
+
+  describe('ownership verification', () => {
+    it('lets the owner submit documents and moves status to pending', async () => {
+      const { token } = await seedAndToken(app, 'docowner@test.dev');
+      const property = await createProperty(token);
+      const res = await submitDocuments(token, property._id).expect(201);
+      expect(res.body.verificationStatus).toBe('pending');
+      expect(res.body.verificationDocuments).toHaveLength(1);
+      expect(ctx.cloudinary.uploadPrivateDocument).toHaveBeenCalled();
+    });
+
+    it('rejects document submission with no files and changes nothing', async () => {
+      ctx.cloudinary.uploadPrivateDocument.mockClear();
+      const { token } = await seedAndToken(app, 'nodocs@test.dev');
+      const property = await createProperty(token);
+
+      await request(app.getHttpServer())
+        .post(`/properties/${property._id}/verification-documents`)
+        .set(authHeader(token))
+        .expect(400);
+
+      const res = await request(app.getHttpServer())
+        .get(`/properties/${property._id}`)
+        .expect(200);
+      expect(res.body.verificationStatus).toBe('unsubmitted');
+      expect(ctx.cloudinary.uploadPrivateDocument).not.toHaveBeenCalled();
+    });
+
+    it('does not mark a cron-hidden listing as rejection-hidden on reject', async () => {
+      const { token: ownerToken } = await seedAndToken(
+        app,
+        'cronhide-owner@test.dev',
+      );
+      const adminToken = await makeAdmin(app, 'cronhide-admin@test.dev');
+      const property = await createProperty(ownerToken);
+
+      // Simulate the listing being hidden by the 7-day cron, not by rejection.
+      const propertyModel = app.get<Model<Property>>(
+        getModelToken(Property.name),
+      );
+      await propertyModel.updateOne(
+        { _id: property._id },
+        { $set: { status: 'hidden' } },
+      );
+
+      await submitDocuments(ownerToken, property._id).expect(201);
+      const rejected = await request(app.getHttpServer())
+        .post(`/properties/verification/${property._id}/reject`)
+        .set(authHeader(adminToken))
+        .send({ reason: 'non conforme' })
+        .expect(201);
+
+      expect(rejected.body.verificationStatus).toBe('rejected');
+      expect(rejected.body.status).toBe('hidden');
+      expect(rejected.body.hiddenByVerificationRejection).toBe(false);
+
+      // Approving later must NOT reactivate it (hidden by cron, not rejection).
+      await submitDocuments(ownerToken, property._id).expect(201);
+      const approved = await request(app.getHttpServer())
+        .post(`/properties/verification/${property._id}/approve`)
+        .set(authHeader(adminToken))
+        .expect(201);
+      expect(approved.body.status).toBe('hidden');
+    });
+
+    it('forbids a non-owner from submitting documents', async () => {
+      const { token: ownerToken } = await seedAndToken(
+        app,
+        'docowner2@test.dev',
+      );
+      const { token: otherToken } = await seedAndToken(
+        app,
+        'docother@test.dev',
+      );
+      const property = await createProperty(ownerToken);
+      await submitDocuments(otherToken, property._id).expect(403);
+    });
+
+    it('forbids regular users from admin verification endpoints', async () => {
+      const { token } = await seedAndToken(app, 'docuser@test.dev');
+      const property = await createProperty(token);
+      await submitDocuments(token, property._id).expect(201);
+
+      await request(app.getHttpServer())
+        .get('/properties/verification/pending')
+        .set(authHeader(token))
+        .expect(403);
+      await request(app.getHttpServer())
+        .get(`/properties/verification/${property._id}/documents`)
+        .set(authHeader(token))
+        .expect(403);
+      await request(app.getHttpServer())
+        .post(`/properties/verification/${property._id}/approve`)
+        .set(authHeader(token))
+        .expect(403);
+    });
+
+    it('admin approves: status approved, signed URLs generated', async () => {
+      const { token: ownerToken } = await seedAndToken(
+        app,
+        'approve-owner@test.dev',
+      );
+      const adminToken = await makeAdmin(app, 'approve-admin@test.dev');
+      const property = await createProperty(ownerToken);
+      await submitDocuments(ownerToken, property._id).expect(201);
+
+      const pending = await request(app.getHttpServer())
+        .get('/properties/verification/pending')
+        .set(authHeader(adminToken))
+        .expect(200);
+      expect(pending.body.data).toHaveLength(1);
+      expect(pending.body.data[0]._id).toBe(property._id);
+
+      const docs = await request(app.getHttpServer())
+        .get(`/properties/verification/${property._id}/documents`)
+        .set(authHeader(adminToken))
+        .expect(200);
+      expect(docs.body[0].url).toContain('cloudinary');
+      expect(ctx.cloudinary.getSignedDocumentUrl).toHaveBeenCalled();
+
+      const approved = await request(app.getHttpServer())
+        .post(`/properties/verification/${property._id}/approve`)
+        .set(authHeader(adminToken))
+        .expect(201);
+      expect(approved.body.verificationStatus).toBe('approved');
+      expect(approved.body.status).toBe('active');
+    });
+
+    it('admin rejects: property hidden, owner can resubmit and get approved', async () => {
+      const { token: ownerToken } = await seedAndToken(
+        app,
+        'reject-owner@test.dev',
+      );
+      const adminToken = await makeAdmin(app, 'reject-admin@test.dev');
+      const property = await createProperty(ownerToken);
+      await submitDocuments(ownerToken, property._id).expect(201);
+
+      await request(app.getHttpServer())
+        .post(`/properties/verification/${property._id}/reject`)
+        .set(authHeader(adminToken))
+        .send({})
+        .expect(400);
+
+      const rejected = await request(app.getHttpServer())
+        .post(`/properties/verification/${property._id}/reject`)
+        .set(authHeader(adminToken))
+        .send({ reason: 'مستندات غير واضحة' })
+        .expect(201);
+      expect(rejected.body.verificationStatus).toBe('rejected');
+      expect(rejected.body.status).toBe('hidden');
+      expect(rejected.body.hiddenByVerificationRejection).toBe(true);
+
+      // Hidden listing disappears from the public API.
+      await request(app.getHttpServer())
+        .get(`/properties/${property._id}`)
+        .expect(404);
+
+      // Owner resubmits, admin approves → back to active.
+      await submitDocuments(ownerToken, property._id).expect(201);
+      const approved = await request(app.getHttpServer())
+        .post(`/properties/verification/${property._id}/approve`)
+        .set(authHeader(adminToken))
+        .expect(201);
+      expect(approved.body.verificationStatus).toBe('approved');
+      expect(approved.body.status).toBe('active');
+      expect(approved.body.hiddenByVerificationRejection).toBe(false);
+    });
+  });
+});
