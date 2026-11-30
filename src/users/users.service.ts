@@ -29,8 +29,14 @@ export class UsersService {
   ) {}
 
   async create(createUserDto: CreateUserDto) {
+    // Public registration can never set a role — strip it defensively so a
+    // smuggled `role: 'admin'` cannot survive even if validation is bypassed.
+    // Admin accounts are created only through the bootstrap CLI.
+    const { role: _role, ...safeDto } = createUserDto as CreateUserDto & {
+      role?: string;
+    };
     try {
-      const user = await this.userModel.create(createUserDto);
+      const user = await this.userModel.create(safeDto);
       return this.toResponse(user);
     } catch (error) {
       this.throwIfDuplicateEmail(error);
@@ -114,7 +120,11 @@ async findAll(query: PaginationQueryDto = {} as PaginationQueryDto) {
 
     try {
       for (const [key, value] of Object.entries(updateUserDto)) {
-        if (value !== undefined && key !== 'currentPassword') {
+        if (
+          value !== undefined &&
+          key !== 'currentPassword' &&
+          key !== 'role'
+        ) {
           user.set(key, value);
         }
       }
@@ -138,7 +148,7 @@ async findAll(query: PaginationQueryDto = {} as PaginationQueryDto) {
 
     const ownerId = new Types.ObjectId(id);
     const properties = await this.propertyModel
-      .find({ owner: ownerId, deletedAt: null })
+      .find({ owner: ownerId })
       .lean();
 
     const assets = this.collectCloudinaryAssets(properties);

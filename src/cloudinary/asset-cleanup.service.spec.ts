@@ -53,10 +53,10 @@ describe('AssetCleanupService', () => {
       expect(assetCleanupModel.updateOne).toHaveBeenCalledWith(
         { publicId: 'prop/img1', resourceType: 'image' },
         {
+          $set: { status: 'pending' },
           $setOnInsert: {
             publicId: 'prop/img1',
             resourceType: 'image',
-            status: 'pending',
             attempts: 0,
           },
         },
@@ -67,8 +67,22 @@ describe('AssetCleanupService', () => {
         expect.objectContaining({
           $setOnInsert: expect.objectContaining({
             resourceType: 'raw',
-            status: 'pending',
+            attempts: 0,
           }),
+        }),
+        { upsert: true },
+      );
+    });
+
+    it('re-marks a completed record as pending when the asset is recorded again', async () => {
+      await service.recordPendingAssets([assets[0]]);
+
+      // $set (not just $setOnInsert) guarantees a previously 'completed'
+      // record returns to 'pending' so the cron retries the deletion.
+      expect(assetCleanupModel.updateOne).toHaveBeenCalledWith(
+        { publicId: 'prop/img1', resourceType: 'image' },
+        expect.objectContaining({
+          $set: { status: 'pending' },
         }),
         { upsert: true },
       );

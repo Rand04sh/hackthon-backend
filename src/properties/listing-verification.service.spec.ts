@@ -46,6 +46,7 @@ describe('ListingVerificationService', () => {
     expect(propertyModel.updateMany).toHaveBeenCalledWith(
       {
         status: 'active',
+        deletedAt: null,
         lastConfirmedAt: { $lte: expectedCutoff },
       },
       { $set: { status: 'hidden' } },
@@ -87,6 +88,22 @@ describe('ListingVerificationService', () => {
     vi.useRealTimers();
   });
 
+  it('excludes soft-deleted listings from the update filter', async () => {
+    propertyModel.updateMany.mockResolvedValue({ modifiedCount: 0 });
+
+    await service.hideExpiredListings();
+
+    const [filter] = propertyModel.updateMany.mock.calls[0];
+    // Soft-deleted properties keep deletedAt set, so deletedAt: null
+    // guarantees the cron never touches them even past the window.
+    expect(filter).toEqual(
+      expect.objectContaining({
+        status: 'active',
+        deletedAt: null,
+      }),
+    );
+  });
+
   it('does not touch lastConfirmedAt or non-active statuses', async () => {
     propertyModel.updateMany.mockResolvedValue({ modifiedCount: 0 });
 
@@ -114,5 +131,6 @@ describe('ListingVerificationService', () => {
 
     expect(options).toBeDefined();
     expect(options.cronTime).toBe(CronExpression.EVERY_DAY_AT_MIDNIGHT);
+    expect(options.timeZone).toBe('Asia/Damascus');
   });
 });

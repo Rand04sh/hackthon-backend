@@ -15,12 +15,13 @@ export class ListingVerificationService {
     private propertyModel: Model<Property>,
   ) {}
 
-  @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
+  @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT, { timeZone: 'Asia/Damascus' })
   async hideExpiredListings() {
     const cutoff = new Date(Date.now() - CONFIRMATION_WINDOW_MS);
     const result = await this.propertyModel.updateMany(
       {
         status: 'active',
+        deletedAt: null,
         lastConfirmedAt: { $lte: cutoff },
       },
       { $set: { status: 'hidden' } },

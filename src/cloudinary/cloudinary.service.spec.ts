@@ -150,6 +150,34 @@ describe('CloudinaryService', () => {
       expect(result).toEqual({ deleted: false });
     });
 
+    it('retries with type=authenticated when the asset is a private document', async () => {
+      const destroySpy = vi
+        .spyOn(cloudinary.v2.uploader, 'destroy')
+        .mockImplementation(((
+          _publicId: string,
+          options: { type?: string },
+          callback: Function,
+        ) => {
+          callback(
+            null,
+            { result: options?.type === 'authenticated' ? 'ok' : 'not found' },
+          );
+        }) as never);
+
+      const result = await service.deleteImage(
+        'shafaf/verifications/doc1',
+        'raw',
+      );
+
+      expect(destroySpy).toHaveBeenCalledTimes(2);
+      expect(destroySpy).toHaveBeenLastCalledWith(
+        'shafaf/verifications/doc1',
+        { resource_type: 'raw', type: 'authenticated' },
+        expect.any(Function),
+      );
+      expect(result).toEqual({ deleted: true });
+    });
+
     it('throws InternalServerErrorException when deletion fails', async () => {
       vi.spyOn(cloudinary.v2.uploader, 'destroy').mockImplementation(
         ((_publicId: string, _options: unknown, callback: Function) => {

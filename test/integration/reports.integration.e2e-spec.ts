@@ -1,9 +1,11 @@
-import { INestApplication } from '@nestjs/common';
+import { ConflictException, INestApplication } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { PropertiesService } from '../../src/properties/properties.service.js';
 import { Property } from '../../src/properties/schemas/property.schema.js';
+import { Report } from '../../src/reports/schemas/report.schema.js';
 import {
   attachProperty,
   authHeader,
@@ -20,11 +22,15 @@ describe('Reports API (integration)', () => {
   let ctx: TestContext;
   let app: INestApplication;
   let propertyModel: Model<Property>;
+  let reportModel: Model<Report>;
+  let propertiesService: PropertiesService;
 
   beforeAll(async () => {
     ctx = await createTestApp();
     app = ctx.app;
     propertyModel = app.get<Model<Property>>(getModelToken(Property.name));
+    reportModel = app.get<Model<Report>>(getModelToken(Report.name));
+    propertiesService = app.get(PropertiesService);
   });
 
   beforeEach(async () => {
@@ -407,5 +413,333 @@ describe('Reports API (integration)', () => {
       reason: 'OTHER',
     });
     expect(second.body.status).toBe('PENDING');
+  });
+
+  it('allows only one concurrent accept to claim the report', async () => {
+    const owner = await seedAndToken(app, 'race-owner@test.dev');
+    const reporter = await seedAndToken(app, 'race@test.dev');
+    const adminA = await makeAdmin(app, 'race-admin-a@test.dev');
+    const adminB = await makeAdmin(app, 'race-admin-b@test.dev');
+    const propertyId = await createProperty(owner.token);
+    const report = await createReport(reporter.token, propertyId);
+
+    const [resA, resB] = await Promise.all([
+      request(app.getHttpServer())
+        .post(`/reports/${report.body._id}/accept`)
+        .set(authHeader(adminA))
+        .send({ action: 'HIDE' }),
+      request(app.getHttpServer())
+        .post(`/reports/${report.body._id}/accept`)
+        .set(authHeader(adminB))
+        .send({ action: 'DELETE' }),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 409]);
+
+    // Exactly one action ran: the property is either hidden or deleted,
+    // and the report reflects the single winner with the claim released.
+    const property = await getProperty(propertyId);
+    const reportDoc = await reportModel.findById(report.body._id).lean();
+    expect(reportDoc?.status).toBe('ACCEPTED');
+    expect(['HIDE', 'DELETE']).toContain(reportDoc?.action);
+    expect(reportDoc?.processingBy).toBeUndefined();
+    expect(reportDoc?.processingToken).toBeUndefined();
+    expect(reportDoc?.processingUntil).toBeUndefined();
+    expect(property?.deletedAt || property?.status === 'hidden').toBe(true);
+  });
+
+  it('fences a stale worker at the property write after losing the claim', async () => {
+    const owner = await seedAndToken(app, 'fence-owner@test.dev');
+    const reporter = await seedAndToken(app, 'fence@test.dev');
+    const reporter2 = await seedAndToken(app, 'fence2@test.dev');
+    const adminA = await seedAndToken(app, 'fence-admin-a@test.dev', 'admin');
+    const adminB = await seedAndToken(app, 'fence-admin-b@test.dev', 'admin');
+    const propertyId = await createProperty(owner.token);
+    const report = await createReport(reporter.token, propertyId);
+    const reportId = report.body._id as string;
+    const key = `reportClaims.${reportId}`;
+
+    const tokenA = new Types.ObjectId();
+    const tokenB = new Types.ObjectId();
+    const past = new Date(Date.now() - 60_000);
+    const future = new Date(Date.now() + 120_000);
+
+    // Worker A claimed the report and mirrored its fence onto the property.
+    await reportModel.updateOne(
+      { _id: reportId },
+      {
+        $set: {
+          status: 'PENDING',
+          processingBy: adminA.user._id,
+          processingToken: tokenA,
+          processingUntil: past, // lease expired while A was stalled
+        },
+      },
+    );
+    await propertyModel.updateOne(
+      { _id: propertyId },
+      { $set: { [key]: { token: tokenA, until: past } } },
+    );
+
+    // Worker B (same role, possibly same admin identity) reclaimed both.
+    await reportModel.updateOne(
+      { _id: reportId },
+      {
+        $set: {
+          processingBy: adminB.user._id,
+          processingToken: tokenB,
+          processingUntil: future,
+        },
+      },
+    );
+    await propertyModel.updateOne(
+      { _id: propertyId },
+      { $set: { [key]: { token: tokenB, until: future } } },
+    );
+
+    // A resumes inside applyAction and attempts the property write with its
+    // stale fence — the conditional update matches nothing.
+    await expect(
+      propertiesService.hideAsAdmin(propertyId, true, {
+        reportId,
+        propertyId,
+        token: tokenA,
+      }),
+    ).rejects.toThrow(ConflictException);
+    expect((await getProperty(propertyId))?.status).toBe('active');
+
+    // B's fence is the only one that can mutate the property.
+    await propertiesService.hideAsAdmin(propertyId, true, {
+      reportId,
+      propertyId,
+      token: tokenB,
+    });
+    expect((await getProperty(propertyId))?.status).toBe('hidden');
+
+    // Same protection for DELETE on a fresh report cycle.
+    const report2 = await createReport(reporter2.token, propertyId, {
+      reason: 'OTHER',
+    });
+    const key2 = `reportClaims.${report2.body._id}`;
+    await propertyModel.updateOne(
+      { _id: propertyId },
+      { $set: { [key2]: { token: tokenA, until: past } } },
+    );
+    await expect(
+      propertiesService.remove(
+        propertyId,
+        { id: adminB.user._id.toString(), role: 'admin' },
+        {
+          reportId: report2.body._id,
+          propertyId,
+          token: tokenA,
+        },
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect((await getProperty(propertyId))?.deletedAt).toBeFalsy();
+    // B's claim gate mirrors its token onto the property (the expired A
+    // mirror is reclaimable), then B's fenced write succeeds.
+    const synced = await propertiesService.syncReportClaim(
+      propertyId,
+      report2.body._id,
+      tokenB,
+      future,
+    );
+    expect(synced).toBe(true);
+    await propertiesService.remove(
+      propertyId,
+      { id: adminB.user._id.toString(), role: 'admin' },
+      {
+        reportId: report2.body._id,
+        propertyId,
+        token: tokenB,
+      },
+    );
+    expect((await getProperty(propertyId))?.deletedAt).toBeInstanceOf(Date);
+  });
+
+  it('keeps the pinned action immutable across lease recovery', async () => {
+    const owner = await seedAndToken(app, 'pin-owner@test.dev');
+    const reporter = await seedAndToken(app, 'pin@test.dev');
+    const adminToken = await makeAdmin(app, 'pin-admin@test.dev');
+    const propertyId = await createProperty(owner.token);
+    const report = await createReport(reporter.token, propertyId);
+    const reportId = report.body._id as string;
+    const past = new Date(Date.now() - 60_000);
+
+    const pinReport = (action: string, extra: Record<string, unknown> = {}) =>
+      reportModel.updateOne(
+        { _id: reportId },
+        {
+          $set: {
+            processingBy: new Types.ObjectId(),
+            processingToken: new Types.ObjectId(),
+            processingUntil: past, // lease expired — recoverable
+            processingAction: action,
+            ...extra,
+          },
+        },
+      );
+
+    // Worker A pinned DELETE and stalled before finalize. Worker B cannot
+    // swap in HIDE — the claim loses before any property write.
+    await pinReport('DELETE', { processingNote: 'first attempt' });
+    await request(app.getHttpServer())
+      .post(`/reports/${reportId}/accept`)
+      .set(authHeader(adminToken))
+      .send({ action: 'HIDE' })
+      .expect(409);
+    expect((await getProperty(propertyId))?.status).toBe('active');
+    expect((await getProperty(propertyId))?.deletedAt).toBeFalsy();
+
+    // The pinned intent itself survives the failed claim attempt.
+    const afterConflict = await reportModel.findById(reportId).lean();
+    expect(afterConflict?.processingAction).toBe('DELETE');
+
+    // B retries with the pinned action: succeeds, pin is cleared on ACCEPTED.
+    const res = await request(app.getHttpServer())
+      .post(`/reports/${reportId}/accept`)
+      .set(authHeader(adminToken))
+      .send({ action: 'DELETE', note: 'second attempt' })
+      .expect(201);
+    expect(res.body.status).toBe('ACCEPTED');
+    expect(res.body.action).toBe('DELETE');
+    expect((await getProperty(propertyId))?.deletedAt).toBeInstanceOf(Date);
+    const finalized = await reportModel.findById(reportId).lean();
+    expect(finalized?.processingAction).toBeUndefined();
+    expect(finalized?.processingToken).toBeUndefined();
+  });
+
+  it('pins NONE and HIDE the same way across lease recovery', async () => {
+    const owner = await seedAndToken(app, 'pin2-owner@test.dev');
+    const adminToken = await makeAdmin(app, 'pin2-admin@test.dev');
+    const past = new Date(Date.now() - 60_000);
+
+    // NONE pinned: a recovery attempt asking for DELETE is rejected.
+    const p1 = await createProperty(owner.token);
+    const r1 = await createReport(
+      (await seedAndToken(app, 'pin2-r1@test.dev')).token,
+      p1,
+    );
+    await reportModel.updateOne(
+      { _id: r1.body._id },
+      {
+        $set: {
+          processingUntil: past,
+          processingAction: 'NONE',
+        },
+      },
+    );
+    await request(app.getHttpServer())
+      .post(`/reports/${r1.body._id}/accept`)
+      .set(authHeader(adminToken))
+      .send({ action: 'DELETE' })
+      .expect(409);
+    expect((await getProperty(p1))?.deletedAt).toBeFalsy();
+    await request(app.getHttpServer())
+      .post(`/reports/${r1.body._id}/accept`)
+      .set(authHeader(adminToken))
+      .send({ action: 'NONE' })
+      .expect(201);
+    expect((await getProperty(p1))?.status).toBe('active');
+
+    // HIDE pinned: recovery with DELETE conflicts, recovery with HIDE works.
+    const p2 = await createProperty(owner.token);
+    const r2 = await createReport(
+      (await seedAndToken(app, 'pin2-r2@test.dev')).token,
+      p2,
+    );
+    await reportModel.updateOne(
+      { _id: r2.body._id },
+      {
+        $set: {
+          processingUntil: past,
+          processingAction: 'HIDE',
+        },
+      },
+    );
+    await request(app.getHttpServer())
+      .post(`/reports/${r2.body._id}/accept`)
+      .set(authHeader(adminToken))
+      .send({ action: 'DELETE' })
+      .expect(409);
+    expect((await getProperty(p2))?.deletedAt).toBeFalsy();
+    await request(app.getHttpServer())
+      .post(`/reports/${r2.body._id}/accept`)
+      .set(authHeader(adminToken))
+      .send({ action: 'HIDE' })
+      .expect(201);
+    expect((await getProperty(p2))?.status).toBe('hidden');
+  });
+
+  it('cannot reject a report once an action intent is pinned', async () => {
+    const owner = await seedAndToken(app, 'rejpin-owner@test.dev');
+    const reporter = await seedAndToken(app, 'rejpin@test.dev');
+    const adminToken = await makeAdmin(app, 'rejpin-admin@test.dev');
+    const propertyId = await createProperty(owner.token);
+    const report = await createReport(reporter.token, propertyId);
+    const reportId = report.body._id as string;
+    const past = new Date(Date.now() - 60_000);
+
+    // Worker A pinned HIDE, possibly applied it, then stalled pre-finalize.
+    // Even with the lease expired, reject must lose — atomically.
+    await reportModel.updateOne(
+      { _id: reportId },
+      {
+        $set: {
+          processingUntil: past,
+          processingAction: 'HIDE',
+        },
+      },
+    );
+    await request(app.getHttpServer())
+      .post(`/reports/${reportId}/reject`)
+      .set(authHeader(adminToken))
+      .send({ note: 'not an issue' })
+      .expect(409);
+
+    const stillPending = await reportModel.findById(reportId).lean();
+    expect(stillPending?.status).toBe('PENDING');
+    expect(stillPending?.processingAction).toBe('HIDE');
+    expect((await getProperty(propertyId))?.status).toBe('active');
+
+    // The pinned claim can still be completed with the same action.
+    await request(app.getHttpServer())
+      .post(`/reports/${reportId}/accept`)
+      .set(authHeader(adminToken))
+      .send({ action: 'HIDE' })
+      .expect(201);
+  });
+
+  it('lets only one of accept or reject win a concurrent race', async () => {
+    const owner = await seedAndToken(app, 'race2-owner@test.dev');
+    const reporter = await seedAndToken(app, 'race2@test.dev');
+    const adminA = await makeAdmin(app, 'race2-admin-a@test.dev');
+    const adminB = await makeAdmin(app, 'race2-admin-b@test.dev');
+    const propertyId = await createProperty(owner.token);
+    const report = await createReport(reporter.token, propertyId);
+    const reportId = report.body._id as string;
+
+    const results = await Promise.allSettled([
+      request(app.getHttpServer())
+        .post(`/reports/${reportId}/accept`)
+        .set(authHeader(adminA))
+        .send({ action: 'NONE' }),
+      request(app.getHttpServer())
+        .post(`/reports/${reportId}/reject`)
+        .set(authHeader(adminB))
+        .send({ note: 'spam' }),
+    ]);
+
+    const statuses = results.map((r) =>
+      r.status === 'fulfilled' ? r.value.status : r.reason.status,
+    );
+    // Exactly one transition wins; the loser gets 409.
+    expect(statuses.filter((s) => s === 201)).toHaveLength(1);
+    expect(statuses.filter((s) => s === 409)).toHaveLength(1);
+
+    const final = await reportModel.findById(reportId).lean();
+    expect(['ACCEPTED', 'REJECTED']).toContain(final?.status);
   });
 });

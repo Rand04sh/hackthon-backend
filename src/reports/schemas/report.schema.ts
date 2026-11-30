@@ -54,6 +54,21 @@ export class Report {
 
   @Prop()
   reviewedAt?: Date;
+
+  @Prop({ type: Types.ObjectId, ref: User.name })
+  processingBy?: Types.ObjectId;
+
+  @Prop({ type: Types.ObjectId })
+  processingToken?: Types.ObjectId;
+
+  @Prop()
+  processingUntil?: Date;
+
+  @Prop({ type: String, enum: REPORT_ACTIONS })
+  processingAction?: ReportAction;
+
+  @Prop({ maxlength: 1000 })
+  processingNote?: string;
 }
 
 export const ReportSchema = SchemaFactory.createForClass(Report);

@@ -95,6 +95,25 @@ describe('UsersService', () => {
       expect(result.email).toBe('awa@example.com');
     });
 
+    it('strips a smuggled role field so registration cannot create an admin', async () => {
+      userModel.create.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID, name: 'Awa', email: 'a@b.co' }),
+      });
+
+      await service.create({
+        name: 'Awa',
+        email: 'a@b.co',
+        password: 'password123',
+        role: 'admin',
+      } as never);
+
+      const created = userModel.create.mock.calls[0][0] as Record<
+        string,
+        unknown
+      >;
+      expect(created).not.toHaveProperty('role');
+    });
+
     it('throws ConflictException on duplicate email', async () => {
       userModel.create.mockRejectedValue({ code: 11000 });
 
@@ -214,6 +233,22 @@ describe('UsersService', () => {
       expect(user.set).toHaveBeenCalledWith('name', 'Awa New');
 
       expect(user.set).not.toHaveBeenCalledWith('password', expect.anything());
+    });
+
+    it('ignores a smuggled role field during update', async () => {
+      const user = {
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: () => ({ _id: VALID_ID, name: 'Awa' }),
+      };
+      userModel.findById.mockResolvedValue(user);
+
+      await service.update(VALID_ID, {
+        name: 'Awa',
+        role: 'admin',
+      } as never);
+
+      expect(user.set).not.toHaveBeenCalledWith('role', expect.anything());
     });
 
     it('updates a user and strips the password from the response', async () => {
@@ -420,7 +455,6 @@ describe('UsersService', () => {
 
       expect(propertyModel.find).toHaveBeenCalledWith({
         owner: expect.any(Types.ObjectId),
-        deletedAt: null,
       });
       expect(propertyModel.updateMany).toHaveBeenCalledWith(
         { owner: expect.any(Types.ObjectId), deletedAt: null },
@@ -431,6 +465,75 @@ describe('UsersService', () => {
       expect(user.deletedAt).toBeInstanceOf(Date);
       expect(userModel.findByIdAndDelete).not.toHaveBeenCalled();
       expect(result).toEqual({ deleted: true, failedAssetDeletions: [] });
+    });
+
+    it('collects assets from previously soft-deleted properties too', async () => {
+      const user = buildUser();
+      userModel.findById.mockResolvedValue(user);
+      propertyModel.find.mockReturnValue({
+        lean: () =>
+          Promise.resolve([
+            {
+              deletedAt: new Date('2026-01-01'),
+              images: [{ url: 'u', publicId: 'prop/old-img' }],
+              verificationDocuments: [
+                { publicId: 'verif/old-doc', resourceType: 'raw' },
+              ],
+            },
+          ]),
+      });
+
+      await service.remove(VALID_ID);
+
+      expect(assetCleanup.recordPendingAssets).toHaveBeenCalledWith([
+        { publicId: 'prop/old-img', resourceType: 'image' },
+        { publicId: 'verif/old-doc', resourceType: 'raw' },
+      ]);
+      expect(assetCleanup.deleteAssetsNow).toHaveBeenCalledWith([
+        { publicId: 'prop/old-img', resourceType: 'image' },
+        { publicId: 'verif/old-doc', resourceType: 'raw' },
+      ]);
+    });
+
+    it('collects assets from active, hidden, rented and deleted properties together', async () => {
+      const user = buildUser();
+      userModel.findById.mockResolvedValue(user);
+      propertyModel.find.mockReturnValue({
+        lean: () =>
+          Promise.resolve([
+            { images: [{ publicId: 'p/active' }], verificationDocuments: [] },
+            { images: [{ publicId: 'p/hidden' }], verificationDocuments: [] },
+            { images: [{ publicId: 'p/rented' }], verificationDocuments: [] },
+            {
+              deletedAt: new Date(),
+              images: [{ publicId: 'p/deleted' }],
+              verificationDocuments: [],
+            },
+          ]),
+      });
+
+      await service.remove(VALID_ID);
+
+      expect(assetCleanup.recordPendingAssets).toHaveBeenCalledWith([
+        { publicId: 'p/active', resourceType: 'image' },
+        { publicId: 'p/hidden', resourceType: 'image' },
+        { publicId: 'p/rented', resourceType: 'image' },
+        { publicId: 'p/deleted', resourceType: 'image' },
+      ]);
+    });
+
+    it('does not update deletedAt on previously soft-deleted properties', async () => {
+      const user = buildUser();
+      userModel.findById.mockResolvedValue(user);
+
+      await service.remove(VALID_ID);
+
+      const [filter] = propertyModel.updateMany.mock.calls[0] as [
+        Record<string, unknown>,
+      ];
+      // deletedAt: null in the filter means already-deleted properties
+      // keep their original deletion timestamp.
+      expect(filter.deletedAt).toBeNull();
     });
 
     it('collects property images and verification documents as cleanup assets', async () => {

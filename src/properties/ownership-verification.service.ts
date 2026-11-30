@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { AssetCleanupService } from '../cloudinary/asset-cleanup.service.js';
 import { CloudinaryService } from '../cloudinary/cloudinary.service.js';
 import { ROLES } from '../common/constants/roles.constants.js';
 import {
@@ -37,6 +38,7 @@ export class OwnershipVerificationService {
     @InjectModel(Property.name)
     private propertyModel: Model<Property>,
     private readonly cloudinaryService: CloudinaryService,
+    private readonly assetCleanupService: AssetCleanupService,
   ) {}
 
   async submitDocuments(
@@ -206,6 +208,15 @@ export class OwnershipVerificationService {
         this.logger.warn(
           `Failed to delete verification document ${doc.publicId}: ${(error as Error).message}`,
         );
+        try {
+          await this.assetCleanupService.recordPendingAssets([
+            { publicId: doc.publicId, resourceType: doc.resourceType },
+          ]);
+        } catch (recordError) {
+          this.logger.error(
+            `Failed to record pending cleanup for ${doc.publicId}: ${(recordError as Error).message}`,
+          );
+        }
       }
     }
   }
