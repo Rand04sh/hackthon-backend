@@ -58,9 +58,9 @@ export class ReviewsController {
   @ApiOperation({ summary: 'List reviews written by the current user' })
   findMy(
     @Query() query: PaginationQueryDto,
-    @Req() request: { user: { id: string } },
+    @Req() request: { user: { id: string; role?: string } },
   ) {
-    return this.reviewsService.findMy(request.user.id, query);
+    return this.reviewsService.findMy(request.user.id, query, request.user);
   }
 
   @Get(':id')
