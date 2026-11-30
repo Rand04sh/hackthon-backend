@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
+import { normalizeRole } from '../../common/constants/roles.constants.js';
 import { UsersService } from '../../users/users.service.js';
 
 export interface JwtPayload {
@@ -33,14 +34,16 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         throw error;
       });
 
-    if (!user || user.deletedAt) {
+    if (!user || user.deletedAt || user.status === 'suspended') {
       return null;
     }
 
     return {
       id: String(user._id),
+      name: user.name,
       email: user.email,
-      role: user.role,
+      role: normalizeRole(user.role),
+      status: user.status ?? 'active',
     };
   }
 }

@@ -19,11 +19,17 @@ import { UsersService } from '../users/users.service.js';
 import { CreatePropertyDto } from './dto/create-property.dto.js';
 import { PropertyQueryDto } from './dto/property-query.dto.js';
 import { UpdatePropertyDto } from './dto/update-property.dto.js';
+import { OwnershipVerificationService } from './ownership-verification.service.js';
 import {
+  FEATURE_KEYS,
+  LATAKIA_BBOX,
+  PROPERTY_CITY,
   Property,
   PropertyDocument,
   PropertyImage,
+  type FeatureKey,
 } from './schemas/property.schema.js';
+import { toApiProperty } from './property.serializer.js';
 
 interface RequestUser {
   id: string;
@@ -36,11 +42,31 @@ export interface ReportFence {
   token: Types.ObjectId;
 }
 
-const AMENITY_FILTER_FIELDS = [
+// Query-param names that map onto feature keys for filtering.
+const LEGACY_FEATURE_PARAMS: Record<string, FeatureKey> = {
+  hasSolarPower: 'solarPower',
+  nearUniversity: 'nearUniversity',
+  nearTransportation: 'nearTransportation',
+};
+
+// Feature keys that also exist as flat legacy booleans on old documents.
+const LEGACY_FEATURE_FIELDS: Partial<Record<FeatureKey, string>> = {
+  solarPower: 'hasSolarPower',
+  nearUniversity: 'nearUniversity',
+  nearTransportation: 'nearTransportation',
+};
+
+const FEATURE_DTO_KEYS = [
+  ...FEATURE_KEYS,
   'hasSolarPower',
-  'nearUniversity',
-  'nearTransportation',
 ] as const;
+
+const SORT_PRESETS: Record<string, Record<string, 1 | -1>> = {
+  newest: { createdAt: -1 },
+  'price-asc': { price: 1 },
+  'price-desc': { price: -1 },
+  'area-desc': { area: -1 },
+};
 
 @Injectable()
 export class PropertiesService {
@@ -52,24 +78,44 @@ export class PropertiesService {
     private readonly usersService: UsersService,
     private readonly cloudinaryService: CloudinaryService,
     private readonly assetCleanupService: AssetCleanupService,
+    private readonly ownershipVerification: OwnershipVerificationService,
   ) {}
 
   async create(
     createPropertyDto: CreatePropertyDto,
     ownerId: string,
+    user: RequestUser,
     files: Express.Multer.File[] = [],
+    documents: Express.Multer.File[] = [],
   ) {
     this.assertValidId(ownerId);
+    if (user.role !== ROLES.OWNER && user.role !== ROLES.ADMIN) {
+      throw new ForbiddenException('Only owners can create listings');
+    }
     await this.usersService.findOne(ownerId);
     const images = await this.uploadImages(files);
+    const location = this.resolveLocation(
+      createPropertyDto.latitude,
+      createPropertyDto.longitude,
+    );
+
     const data: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(createPropertyDto)) {
-      if (value !== undefined) {
-        data[key] = value;
+      if (
+        value === undefined ||
+        key === 'owner' ||
+        key === 'status' ||
+        key === 'city' ||
+        key === 'latitude' ||
+        key === 'longitude' ||
+        key === 'availableFrom' ||
+        (FEATURE_DTO_KEYS as readonly string[]).includes(key)
+      ) {
+        continue;
       }
+      data[key] = value;
     }
     delete data.owner;
-    delete data.status;
     delete data.lastConfirmedAt;
     delete data.verificationStatus;
     delete data.verificationDocuments;
@@ -80,13 +126,47 @@ export class PropertiesService {
     delete data.hiddenByVerificationRejection;
     delete data.hiddenByReport;
     delete data.deletedAt;
+
+    data.city = PROPERTY_CITY;
     data.owner = new Types.ObjectId(ownerId);
     data.images = images;
+    data.status = 'pending';
+    if (location) {
+      data.location = location;
+    }
+    if (createPropertyDto.availableFrom !== undefined) {
+      data.availableFrom = new Date(createPropertyDto.availableFrom);
+    }
+    const features = this.buildFeatures(createPropertyDto);
+    data.features = features;
+    // Keep the legacy flat amenity booleans in sync for older consumers.
+    data.hasSolarPower = features.solarPower;
+    data.nearUniversity = features.nearUniversity;
+    data.nearTransportation = features.nearTransportation;
+
+    let verificationDocuments: {
+      publicId: string;
+      resourceType: string;
+      format?: string;
+      fileName?: string;
+      mimeType?: string;
+      uploadedAt: Date;
+    }[] = [];
+    if (documents.length > 0) {
+      verificationDocuments = await this.ownershipVerification.uploadDocuments(
+        documents,
+      );
+      data.verificationDocuments = verificationDocuments;
+      data.verificationStatus = 'pending';
+      data.verificationSubmittedAt = new Date();
+    }
+
     try {
       const property = await this.propertyModel.create(data);
-      return property.toObject();
+      return toApiProperty(property.toObject());
     } catch (error) {
       await this.deleteAssetsQuietly(images);
+      await this.deleteVerificationDocsQuietly(verificationDocuments);
       throw error;
     }
   }
@@ -101,38 +181,51 @@ export class PropertiesService {
       limit,
       query,
     );
-    result.data = result.data.map((property) =>
-      this.toPublicProperty(property),
-    );
-    return result;
+    return {
+      ...result,
+      data: result.data.map((property) => toApiProperty(property)),
+    };
   }
 
-  async findMyProperties(query: PropertyQueryDto, ownerId: string) {
-    this.assertValidId(ownerId);
+  async findMyProperties(query: PropertyQueryDto, user: RequestUser) {
+    this.assertValidId(user.id);
     const { filter, sort, skip, limit } = this.buildListQuery(query);
-    filter.owner = new Types.ObjectId(ownerId);
+    // Admins see every listing; everyone else sees only their own.
+    if (user.role !== ROLES.ADMIN) {
+      filter.owner = new Types.ObjectId(user.id);
+    }
     const effectiveSort =
       Object.keys(sort).length > 0 ? sort : { createdAt: -1 as const };
-    return this.queryProperties(
+    const result = await this.queryProperties(
       filter,
       effectiveSort,
       skip,
       limit,
       query,
     );
+    return {
+      ...result,
+      data: result.data.map((property) => toApiProperty(property)),
+    };
   }
 
   private buildListQuery(query: PropertyQueryDto) {
-    const built = buildQuery(query, {
-      searchableFields: ['title', 'description'],
-      filterableFields: ['propertyType', 'neighborhood'],
-      sortableFields: ['price', 'createdAt', 'title'],
-    });
+    const built = buildQuery(
+      { ...query, search: query.q ?? query.search },
+      {
+        searchableFields: ['title', 'description', 'neighborhood', 'city'],
+        filterableFields: ['propertyType', 'neighborhood'],
+        sortableFields: ['price', 'createdAt', 'title', 'area'],
+      },
+    );
     const { filter } = built;
     filter.deletedAt = null;
 
     if (query.propertyType !== undefined) {
       filter.propertyType = query.propertyType;
+    }
+    if (query.listingType !== undefined) {
+      filter.listingType = query.listingType;
     }
     if (query.neighborhood !== undefined) {
       filter.neighborhood = query.neighborhood;
@@ -147,27 +240,73 @@ export class PropertiesService {
         (filter.price as Record<string, number>).$lte = query.maxPrice;
       }
     }
-
-    // Advertiser-declared amenity filters. `false` must match explicit false
-    // AND legacy listings missing the field, but NOT null or non-boolean
-    // values — hence $or instead of $ne:true. Multiple false filters need
-    // $and because a filter document can only have one $or key.
-    const amenityAnd: Record<string, unknown>[] = [];
-    for (const field of AMENITY_FILTER_FIELDS) {
-      const value = query[field];
-      if (value === true) {
-        filter[field] = true;
-      } else if (value === false) {
-        amenityAnd.push({
-          $or: [{ [field]: false }, { [field]: { $exists: false } }],
-        });
+    if (query.minArea !== undefined || query.minBedrooms !== undefined) {
+      if (query.minArea !== undefined) {
+        filter.area = { $gte: query.minArea };
+      }
+      if (query.minBedrooms !== undefined) {
+        filter.bedrooms = { $gte: query.minBedrooms };
       }
     }
-    if (amenityAnd.length > 0) {
-      filter.$and = amenityAnd;
+
+    // Frontend sort presets take precedence over sortBy/sortOrder.
+    if (query.sort !== undefined) {
+      built.sort = { ...SORT_PRESETS[query.sort] };
     }
 
+    this.applyFeatureFilters(query, filter);
+
     return built;
+  }
+
+  /**
+   * Feature filters come from the `features` param (frontend) plus the
+   * legacy amenity params. New documents store flags under `features.*`;
+   * legacy documents only have the three flat booleans, so each required
+   * feature becomes an $or across both shapes.
+   */
+  private applyFeatureFilters(
+    query: PropertyQueryDto,
+    filter: Record<string, unknown>,
+  ) {
+    const required = new Map<FeatureKey, boolean>();
+    for (const key of query.features ?? []) {
+      required.set(key, true);
+    }
+    for (const [param, key] of Object.entries(LEGACY_FEATURE_PARAMS)) {
+      const value = query[param as keyof PropertyQueryDto];
+      if (typeof value === 'boolean') {
+        required.set(key, value);
+      }
+    }
+    if (required.size === 0) {
+      return;
+    }
+
+    const and: Record<string, unknown>[] = [];
+    for (const [key, wanted] of required) {
+      const featurePath = `features.${key}`;
+      const legacyPath = LEGACY_FEATURE_FIELDS[key];
+      if (wanted) {
+        const or: Record<string, unknown>[] = [{ [featurePath]: true }];
+        if (legacyPath) {
+          or.push({ [legacyPath]: true });
+        }
+        and.push(or.length > 1 ? { $or: or } : or[0]);
+      } else {
+        // "Does not have feature X": false or missing on either shape.
+        const or: Record<string, unknown>[] = [
+          { [featurePath]: false },
+          { [featurePath]: { $exists: false } },
+        ];
+        if (legacyPath) {
+          or.push({ [legacyPath]: false }, { [legacyPath]: { $exists: false } });
+        }
+        and.push({ $or: or });
+      }
+    }
+    const existing = filter.$and as Record<string, unknown>[] | undefined;
+    filter.$and = [...(existing ?? []), ...and];
   }
 
   private async queryProperties(
@@ -191,16 +330,26 @@ export class PropertiesService {
     return { data, meta: paginationMeta(total, query) };
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, user?: RequestUser) {
     this.assertValidId(id);
     const property = await this.propertyModel
       .findById(id)
       .populate('owner', 'name')
       .lean();
-    if (!property || property.status !== 'active' || property.deletedAt) {
+    if (!property || property.deletedAt) {
       throw new NotFoundException(`Property ${id} not found`);
     }
-    return this.toPublicProperty(property);
+    const ownerRef = property.owner as { _id?: unknown } | undefined;
+    const ownerId = ownerRef?._id ? String(ownerRef._id) : String(property.owner);
+    const isOwnerOrAdmin =
+      user != null &&
+      (user.role === ROLES.ADMIN || ownerId === user.id);
+    // Public visitors only see live listings; owners and admins can open
+    // their own listings in any status (matches the frontend detail page).
+    if (property.status !== 'active' && !isOwnerOrAdmin) {
+      throw new NotFoundException(`Property ${id} not found`);
+    }
+    return toApiProperty(property);
   }
 
   async findExisting(id: string) {
@@ -228,34 +377,93 @@ export class PropertiesService {
     updatePropertyDto: UpdatePropertyDto,
     user: RequestUser,
     files: Express.Multer.File[] = [],
+    documents: Express.Multer.File[] = [],
   ) {
     const property = await this.findOwnedOrAdmin(id, user);
     if (property.deletedAt) {
       throw new NotFoundException(`Property ${id} not found`);
     }
+
+    const HANDLED_KEYS = new Set([
+      'owner',
+      'status',
+      'lastConfirmedAt',
+      'verificationStatus',
+      'verificationDocuments',
+      'verificationSubmittedAt',
+      'verificationRejectionReason',
+      'verificationReviewedBy',
+      'verificationReviewedAt',
+      'hiddenByVerificationRejection',
+      'hiddenByReport',
+      'deletedAt',
+      '_id',
+      'createdAt',
+      'updatedAt',
+      'clearImages',
+      'city',
+      'latitude',
+      'longitude',
+      'availableFrom',
+      ...FEATURE_DTO_KEYS,
+    ]);
     for (const [key, value] of Object.entries(updatePropertyDto)) {
-      if (
-        value === undefined ||
-        key === 'owner' ||
-        key === 'status' ||
-        key === 'lastConfirmedAt' ||
-        key === 'verificationStatus' ||
-        key === 'verificationDocuments' ||
-        key === 'verificationSubmittedAt' ||
-        key === 'verificationRejectionReason' ||
-        key === 'verificationReviewedBy' ||
-        key === 'verificationReviewedAt' ||
-        key === 'hiddenByVerificationRejection' ||
-        key === 'hiddenByReport' ||
-        key === 'deletedAt' ||
-        key === '_id' ||
-        key === 'createdAt' ||
-        key === 'updatedAt' ||
-        key === 'clearImages'
-      ) {
+      if (value === undefined || HANDLED_KEYS.has(key)) {
         continue;
       }
       property.set(key, value);
+    }
+
+    // City is always server-controlled.
+    property.set('city', PROPERTY_CITY);
+
+    if (updatePropertyDto.availableFrom !== undefined) {
+      property.set('availableFrom', new Date(updatePropertyDto.availableFrom));
+    }
+
+    // Location: both coordinates must be provided together and fall inside
+    // the approximate Latakia bounding box (city-level plausibility only).
+    if (
+      updatePropertyDto.latitude !== undefined ||
+      updatePropertyDto.longitude !== undefined
+    ) {
+      const location = this.resolveLocation(
+        updatePropertyDto.latitude,
+        updatePropertyDto.longitude,
+      );
+      if (location) {
+        property.set('location', location);
+      }
+    }
+
+    // Feature flags merge into the features subdocument; unspecified keys
+    // keep their previous values.
+    const featureUpdate = this.buildFeatures(updatePropertyDto, true);
+    if (Object.keys(featureUpdate).length > 0) {
+      const current = {
+        ...((property.features as Record<string, boolean> | undefined) ?? {}),
+      };
+      property.set('features', { ...current, ...featureUpdate });
+      property.set(
+        'hasSolarPower',
+        featureUpdate.solarPower ?? current.solarPower ?? false,
+      );
+      property.set(
+        'nearUniversity',
+        featureUpdate.nearUniversity ?? current.nearUniversity ?? false,
+      );
+      property.set(
+        'nearTransportation',
+        featureUpdate.nearTransportation ??
+          current.nearTransportation ??
+          false,
+      );
+    }
+
+    // Content edits send the listing back to 'pending' for review — unless
+    // the owner deliberately paused it ('unavailable').
+    if (property.status !== 'unavailable') {
+      property.status = 'pending';
     }
 
     let newImages: PropertyImage[] | null = null;
@@ -270,6 +478,27 @@ export class PropertiesService {
       property.set('images', []);
     }
 
+    // A new ownership document is a material ownership change: it resets
+    // verification to 'pending'. Ordinary field edits never touch it.
+    let previousDocuments:
+      | { publicId: string; resourceType: string }[]
+      | undefined;
+    if (documents.length > 0) {
+      const uploaded = await this.ownershipVerification.uploadDocuments(
+        documents,
+      );
+      previousDocuments = property.verificationDocuments ?? [];
+      property.set('verificationDocuments', uploaded);
+      property.set('verificationStatus', 'pending');
+      property.set('verificationSubmittedAt', new Date());
+      property.verificationRejectionReason = undefined;
+      property.verificationReviewedBy = undefined;
+      property.verificationReviewedAt = undefined;
+      if (property.hiddenByVerificationRejection) {
+        property.hiddenByVerificationRejection = false;
+      }
+    }
+
     try {
       await property.save();
     } catch (error) {
@@ -282,7 +511,48 @@ export class PropertiesService {
     if (newImages) {
       await this.deleteAssetsQuietly(previousImages);
     }
-    return property.toObject();
+    if (previousDocuments && previousDocuments.length > 0) {
+      await this.ownershipVerification.deleteDocumentsQuietlyPublic(
+        previousDocuments,
+      );
+    }
+    return toApiProperty(property.toObject());
+  }
+
+  /**
+   * Owner publish/pause toggle used by the owner dashboard.
+   *  - 'unavailable' pauses the listing immediately.
+   *  - 'active' resubmits it as 'pending' (it goes through review again),
+   *    matching the frontend's "unavailable → resubmits as pending" flow.
+   */
+  async setAvailability(
+    id: string,
+    user: RequestUser,
+    status: 'active' | 'unavailable',
+  ) {
+    const property = await this.findOwnedOrAdmin(id, user);
+    if (property.deletedAt) {
+      throw new NotFoundException(`Property ${id} not found`);
+    }
+    if (status === 'unavailable') {
+      if (property.status !== 'unavailable') {
+        property.status = 'unavailable';
+        await property.save();
+      }
+      return toApiProperty(property.toObject());
+    }
+
+    // Resuming publication always goes back through review.
+    if (property.verificationStatus === 'rejected') {
+      throw new ConflictException(
+        'Ownership verification was rejected; resubmit documents first',
+      );
+    }
+    if (property.status !== 'pending' && property.status !== 'active') {
+      property.status = 'pending';
+      await property.save();
+    }
+    return toApiProperty(property.toObject());
   }
 
   async confirm(id: string, user: RequestUser) {
@@ -306,7 +576,7 @@ export class PropertiesService {
     property.lastConfirmedAt = new Date();
     property.status = 'active';
     await property.save();
-    return property.toObject();
+    return toApiProperty(property.toObject());
   }
 
   async markAsRented(id: string, user: RequestUser) {
@@ -324,7 +594,7 @@ export class PropertiesService {
     }
     property.status = 'rented';
     await property.save();
-    return property.toObject();
+    return toApiProperty(property.toObject());
   }
 
   async hideAsAdmin(
@@ -406,7 +676,7 @@ export class PropertiesService {
     property.status = 'active';
     property.hiddenByReport = false;
     await property.save();
-    return property.toObject();
+    return toApiProperty(property.toObject());
   }
 
   async remove(id: string, user: RequestUser, fence?: ReportFence) {
@@ -588,6 +858,91 @@ export class PropertiesService {
       );
     }
     return property;
+  }
+
+  /**
+   * Resolves optional latitude/longitude form fields into a location
+   * subdocument. Both must be present together and fall inside the
+   * approximate Latakia bounding box — a city-level plausibility check
+   * only, NOT exact neighborhood geofencing.
+   */
+  private resolveLocation(
+    latitude: number | undefined,
+    longitude: number | undefined,
+  ): { lat: number; lng: number } | undefined {
+    if (latitude === undefined && longitude === undefined) {
+      return undefined;
+    }
+    if (latitude === undefined || longitude === undefined) {
+      throw new BadRequestException(
+        'latitude and longitude must be provided together',
+      );
+    }
+    const lat = Number(latitude);
+    const lng = Number(longitude);
+    const inside =
+      lat >= LATAKIA_BBOX.minLat &&
+      lat <= LATAKIA_BBOX.maxLat &&
+      lng >= LATAKIA_BBOX.minLng &&
+      lng <= LATAKIA_BBOX.maxLng;
+    if (!inside) {
+      throw new BadRequestException(
+        'Coordinates are outside the supported Latakia area',
+      );
+    }
+    return { lat, lng };
+  }
+
+  /**
+   * Collects feature flags from a create/update DTO. With `partial`, only
+   * explicitly provided keys are returned (for merging); otherwise all
+   * eight keys are returned with false defaults.
+   */
+  private buildFeatures(
+    dto: CreatePropertyDto | UpdatePropertyDto,
+    partial = false,
+  ): Record<string, boolean> {
+    const result: Record<string, boolean> = {};
+    const raw = dto as unknown as Record<string, unknown>;
+    for (const key of FEATURE_KEYS) {
+      const value = raw[key];
+      if (typeof value === 'boolean') {
+        result[key] = value;
+      } else if (!partial) {
+        result[key] = false;
+      }
+    }
+    // Legacy alias: hasSolarPower feeds features.solarPower when the new
+    // field was not explicitly provided.
+    if (
+      raw.hasSolarPower !== undefined &&
+      typeof raw.hasSolarPower === 'boolean' &&
+      result.solarPower === undefined
+    ) {
+      result.solarPower = raw.hasSolarPower;
+    }
+    if (!partial) {
+      for (const key of FEATURE_KEYS) {
+        result[key] = result[key] === true;
+      }
+    }
+    return result;
+  }
+
+  private async deleteVerificationDocsQuietly(
+    documents: { publicId: string; resourceType: string }[],
+  ) {
+    for (const doc of documents) {
+      try {
+        await this.cloudinaryService.deleteImage(
+          doc.publicId,
+          doc.resourceType,
+        );
+      } catch {
+        // Best-effort cleanup on a failed create; the asset-cleanup cron
+        // is not involved for never-persisted documents.
+      }
+    }
   }
 
   private assertValidId(id: string) {

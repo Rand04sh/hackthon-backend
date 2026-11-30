@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -15,6 +16,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard.js';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto.js';
 import { CreateReviewDto } from './dto/create-review.dto.js';
+import { ReviewTargetQueryDto } from './dto/review-target-query.dto.js';
 import { UpdateReviewDto } from './dto/update-review.dto.js';
 import { ReviewsService } from './reviews.service.js';
 
@@ -26,12 +28,40 @@ export class ReviewsController {
   @Post()
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth('access-token')
-  @ApiOperation({ summary: 'Create a review for a confirmed contact request' })
+  @ApiOperation({
+    summary:
+      'Create or update a review — direct (targetType/targetId) or via a confirmed contact request',
+  })
   create(
     @Body() createReviewDto: CreateReviewDto,
     @Req() request: { user: { id: string } },
   ) {
     return this.reviewsService.create(createReviewDto, request.user.id);
+  }
+
+  @Get()
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiOperation({
+    summary:
+      'List reviews for a target: ?targetType=property|owner&targetId=<id>',
+  })
+  findByTarget(
+    @Query() query: ReviewTargetQueryDto,
+    @Req() request: { user?: { role?: string } },
+  ) {
+    const { targetType, targetId } = query;
+    if (targetType !== 'property' && targetType !== 'owner') {
+      throw new BadRequestException('targetType must be property or owner');
+    }
+    if (!targetId) {
+      throw new BadRequestException('targetId is required');
+    }
+    return this.reviewsService.findByTarget(
+      targetType,
+      targetId,
+      query,
+      request.user,
+    );
   }
 
   @Get('property/:propertyId')
@@ -50,6 +80,17 @@ export class ReviewsController {
       query,
       request.user,
     );
+  }
+
+  @Get('owner/:ownerId')
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiOperation({ summary: 'List reviews written for an owner' })
+  findByOwner(
+    @Param('ownerId') ownerId: string,
+    @Query() query: PaginationQueryDto,
+    @Req() request: { user?: { role?: string } },
+  ) {
+    return this.reviewsService.findByOwner(ownerId, query, request.user);
   }
 
   @Get('my')

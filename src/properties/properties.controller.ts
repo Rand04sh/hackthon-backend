@@ -12,7 +12,7 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FilesInterceptor } from '@nestjs/platform-express';
+import { FileFieldsInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -21,6 +21,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard.js';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto.js';
 import {
   documentFileFilter,
@@ -29,12 +30,12 @@ import {
 } from './document-upload.js';
 import {
   imageFileFilter,
-  MAX_IMAGE_SIZE_BYTES,
   MAX_IMAGES_PER_PROPERTY,
 } from './image-upload.js';
 import { CreatePropertyDto } from './dto/create-property.dto.js';
 import { PropertyQueryDto } from './dto/property-query.dto.js';
 import { RejectVerificationDto } from './dto/reject-verification.dto.js';
+import { SetAvailabilityDto } from './dto/set-availability.dto.js';
 import { UpdatePropertyDto } from './dto/update-property.dto.js';
 import { OwnershipVerificationService } from './ownership-verification.service.js';
 import {
@@ -44,24 +45,78 @@ import {
 import { PropertiesService } from './properties.service.js';
 
 const propertyFormFields = {
-  title: { type: 'string', example: 'سكن طلابي مفروش', maxLength: 200 },
-  description: { type: 'string', example: 'غرفة واسعة مع حمام خاص' },
+  title: { type: 'string', example: 'Furnished student housing', maxLength: 200 },
+  description: { type: 'string', example: 'Spacious room with private bathroom' },
   propertyType: { type: 'string', enum: [...HOUSING_TYPES] },
+  listingType: { type: 'string', enum: ['rent', 'sale'] },
   neighborhood: { type: 'string', enum: [...NEIGHBORHOODS] },
+  city: { type: 'string', example: 'اللاذقية' },
+  address: { type: 'string', example: 'Corniche Street' },
+  latitude: { type: 'number', example: 35.531 },
+  longitude: { type: 'number', example: 35.79 },
+  availableFrom: { type: 'string', format: 'date' },
   price: { type: 'number', example: 75000, minimum: 0 },
   currency: { type: 'string', example: 'SYP', default: 'SYP' },
+  pricePeriod: { type: 'string', enum: ['monthly', 'yearly', 'total'] },
   bedrooms: { type: 'integer', minimum: 0 },
   bathrooms: { type: 'integer', minimum: 0 },
   area: { type: 'number', minimum: 0 },
-  hasSolarPower: { type: 'boolean', example: true },
+  floor: { type: 'integer', example: 2 },
+  ownerPhone: { type: 'string', example: '0999123456' },
+  solarPower: { type: 'boolean', example: true },
+  waterWell: { type: 'boolean', example: false },
+  furnished: { type: 'boolean', example: true },
+  elevator: { type: 'boolean', example: false },
   nearUniversity: { type: 'boolean', example: true },
   nearTransportation: { type: 'boolean', example: false },
+  transportProvided: { type: 'boolean', example: true },
+  internet: { type: 'boolean', example: false },
 };
+
+// Single multipart parser for both field groups. The file size limit is
+// the larger document limit; per-type validation still applies via the
+// combined filter below.
+const propertyFileFilter = (
+  req: unknown,
+  file: Express.Multer.File,
+  callback: (error: Error | null, acceptFile: boolean) => void,
+) => {
+  if (file.fieldname === 'documents') {
+    return documentFileFilter(
+      req as Parameters<typeof documentFileFilter>[0],
+      file,
+      callback,
+    );
+  }
+  return imageFileFilter(
+    req as Parameters<typeof imageFileFilter>[0],
+    file,
+    callback,
+  );
+};
+
+const propertyUploadOptions = {
+  limits: { fileSize: MAX_DOCUMENT_SIZE_BYTES },
+  fileFilter: propertyFileFilter,
+};
+
+const propertyUploadFields = [
+  { name: 'images', maxCount: MAX_IMAGES_PER_PROPERTY },
+  { name: 'documents', maxCount: MAX_VERIFICATION_DOCUMENTS },
+];
 
 const imagesFormField = {
   type: 'array',
   items: { type: 'string', format: 'binary' },
   description: 'Up to 10 images, 5 MB each (JPEG, PNG, GIF, WEBP, BMP)',
+};
+
+const documentsFormField = {
+  type: 'array',
+  items: { type: 'string', format: 'binary' },
+  description:
+    'Optional ownership-proof documents (PDF/image, 10 MB each, max 5). ' +
+    'Uploading one resets ownership verification to pending.',
 };
 
 @ApiTags('properties')
@@ -75,30 +130,34 @@ export class PropertiesController {
   @Post()
   @UseGuards(JwtAuthGuard)
   @UseInterceptors(
-    FilesInterceptor('images', MAX_IMAGES_PER_PROPERTY, {
-      limits: { fileSize: MAX_IMAGE_SIZE_BYTES },
-      fileFilter: imageFileFilter,
-    }),
+    FileFieldsInterceptor(propertyUploadFields, propertyUploadOptions),
   )
   @ApiConsumes('multipart/form-data')
   @ApiBearerAuth('access-token')
   @ApiBody({
     schema: {
       type: 'object',
-      required: ['title', 'propertyType', 'neighborhood', 'price'],
-      properties: { ...propertyFormFields, images: imagesFormField },
+      required: ['title', 'propertyType', 'listingType', 'neighborhood', 'price'],
+      properties: {
+        ...propertyFormFields,
+        images: imagesFormField,
+        documents: documentsFormField,
+      },
     },
   })
-  @ApiOperation({ summary: 'Create a new property listing' })
+  @ApiOperation({ summary: 'Create a new property listing (owner only)' })
   create(
     @Body() createPropertyDto: CreatePropertyDto,
-    @UploadedFiles() files: Express.Multer.File[] = [],
+    @UploadedFiles()
+    files: { images?: Express.Multer.File[]; documents?: Express.Multer.File[] },
     @Req() request: { user: { id: string; role: string } },
   ) {
     return this.propertiesService.create(
       createPropertyDto,
       request.user.id,
-      files,
+      request.user,
+      files?.images ?? [],
+      files?.documents ?? [],
     );
   }
 
@@ -112,13 +171,14 @@ export class PropertiesController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth('access-token')
   @ApiOperation({
-    summary: 'List properties owned by the current user (all statuses)',
+    summary:
+      'List properties owned by the current user, or all properties for admins',
   })
   findMy(
     @Query() query: PropertyQueryDto,
     @Req() request: { user: { id: string; role: string } },
   ) {
-    return this.propertiesService.findMyProperties(query, request.user.id);
+    return this.propertiesService.findMyProperties(query, request.user);
   }
 
   @Post(':id/verification-documents')
@@ -214,18 +274,36 @@ export class PropertiesController {
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get a single property' })
-  findOne(@Param('id') id: string) {
-    return this.propertiesService.findOne(id);
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiOperation({
+    summary:
+      'Get a single property (public sees active only; owner/admin see any status)',
+  })
+  findOne(
+    @Param('id') id: string,
+    @Req() request: { user?: { id: string; role: string } },
+  ) {
+    return this.propertiesService.findOne(id, request.user);
+  }
+
+  @Patch(':id/availability')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Pause or republish a listing (owner or admin)',
+  })
+  setAvailability(
+    @Param('id') id: string,
+    @Body() dto: SetAvailabilityDto,
+    @Req() request: { user: { id: string; role: string } },
+  ) {
+    return this.propertiesService.setAvailability(id, request.user, dto.status);
   }
 
   @Patch(':id')
   @UseGuards(JwtAuthGuard)
   @UseInterceptors(
-    FilesInterceptor('images', MAX_IMAGES_PER_PROPERTY, {
-      limits: { fileSize: MAX_IMAGE_SIZE_BYTES },
-      fileFilter: imageFileFilter,
-    }),
+    FileFieldsInterceptor(propertyUploadFields, propertyUploadOptions),
   )
   @ApiConsumes('multipart/form-data')
   @ApiBearerAuth('access-token')
@@ -235,6 +313,7 @@ export class PropertiesController {
       properties: {
         ...propertyFormFields,
         images: imagesFormField,
+        documents: documentsFormField,
         clearImages: {
           type: 'boolean',
           description:
@@ -247,14 +326,16 @@ export class PropertiesController {
   update(
     @Param('id') id: string,
     @Body() updatePropertyDto: UpdatePropertyDto,
-    @UploadedFiles() files: Express.Multer.File[] = [],
+    @UploadedFiles()
+    files: { images?: Express.Multer.File[]; documents?: Express.Multer.File[] },
     @Req() request: { user: { id: string; role: string } },
   ) {
     return this.propertiesService.update(
       id,
       updatePropertyDto,
       request.user,
-      files,
+      files?.images ?? [],
+      files?.documents ?? [],
     );
   }
 

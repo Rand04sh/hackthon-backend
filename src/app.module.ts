@@ -15,8 +15,11 @@ import { HealthModule } from './health/health.module.js';
 import { PropertiesModule } from './properties/properties.module.js';
 import { UsersModule } from './users/users.module.js';
 import { ContactRequestsModule } from './contact-requests/contact-requests.module.js';
+import { DashboardModule } from './dashboard/dashboard.module.js';
+import { FavoritesModule } from './favorites/favorites.module.js';
 import { ReportsModule } from './reports/reports.module.js';
 import { ReviewsModule } from './reviews/reviews.module.js';
+import { SavedSearchesModule } from './saved-searches/saved-searches.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -47,8 +50,11 @@ ObserveModule.forRoot({
   serviceId: 'hakathon-backend',
 }),
     ContactRequestsModule,
+    DashboardModule,
+    FavoritesModule,
     ReportsModule,
     ReviewsModule,
+    SavedSearchesModule,
 
   ],
   controllers: [AppController],
