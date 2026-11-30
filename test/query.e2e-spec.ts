@@ -62,7 +62,7 @@ describe('Query utilities (e2e)', () => {
     }).compile();
 
     app = moduleFixture.createNestApplication<NestExpressApplication>();
-    app.set('query parser', 'extended');
+    app.getHttpAdapter().getInstance().set('query parser', 'extended');
     app.useGlobalFilters(new HttpExceptionFilter());
     app.useGlobalPipes(
       new ValidationPipe({

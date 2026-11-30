@@ -16,7 +16,7 @@ describe('Swagger & security headers (e2e)', () => {
     }).compile();
 
     app = moduleFixture.createNestApplication<NestExpressApplication>();
-    app.set('query parser', 'extended');
+    app.getHttpAdapter().getInstance().set('query parser', 'extended');
     app.use(helmet());
     app.useGlobalFilters(new HttpExceptionFilter());
     app.useGlobalPipes(

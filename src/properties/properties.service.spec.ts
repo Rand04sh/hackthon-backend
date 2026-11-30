@@ -50,6 +50,7 @@ describe('PropertiesService', () => {
 
   const assetCleanupService = {
     recordPendingAssets: vi.fn(),
+    deleteAssetsNow: vi.fn(),
   };
 
   const queryChain = () => {
@@ -316,7 +317,7 @@ describe('PropertiesService', () => {
 
       const result = await service.findAll({ page: 1, limit: 10 } as never);
 
-      const item = result.data[0] as Record<string, unknown>;
+      const item = result.data[0] as unknown as Record<string, unknown>;
       expect(item.verificationStatus).toBe('approved');
       expect(item).not.toHaveProperty('verificationDocuments');
       expect(item).not.toHaveProperty('verificationRejectionReason');
@@ -492,7 +493,7 @@ describe('PropertiesService', () => {
         OWNER_ID,
       );
 
-      const item = result.data[0] as Record<string, unknown>;
+      const item = result.data[0] as unknown as Record<string, unknown>;
       expect(item.verificationStatus).toBe('rejected');
       expect(item.verificationRejectionReason).toBe('blurry scan');
     });
@@ -557,7 +558,7 @@ describe('PropertiesService', () => {
         hiddenByVerificationRejection: true,
       });
 
-      const result = (await service.findOne(VALID_ID)) as Record<
+      const result = (await service.findOne(VALID_ID)) as unknown as Record<
         string,
         unknown
       >;
@@ -921,6 +922,7 @@ describe('PropertiesService', () => {
       propertyModel.findOneAndUpdate.mockResolvedValue({ _id: VALID_ID });
       const fence = {
         reportId: REPORT_ID_FOR_FENCE,
+        propertyId: VALID_ID,
         token: new Types.ObjectId(),
       };
 
@@ -945,6 +947,7 @@ describe('PropertiesService', () => {
       await expect(
         service.remove(VALID_ID, adminUser, {
           reportId: REPORT_ID_FOR_FENCE,
+          propertyId: VALID_ID,
           token: new Types.ObjectId(),
         }),
       ).rejects.toThrow(ConflictException);
@@ -959,10 +962,111 @@ describe('PropertiesService', () => {
 
       const result = await service.remove(VALID_ID, adminUser, {
         reportId: REPORT_ID_FOR_FENCE,
+        propertyId: VALID_ID,
         token: new Types.ObjectId(),
       });
 
       expect(result).toEqual({ deleted: true });
+    });
+
+    it('records and deletes images and verification documents on delete', async () => {
+      const doc = {
+        ...buildDoc(OWNER_ID),
+        images: [
+          { url: 'https://x/1.jpg', publicId: 'shafaf/properties/1' },
+          { url: 'https://x/2.jpg', publicId: 'shafaf/properties/2' },
+        ],
+        verificationDocuments: [
+          {
+            publicId: 'shafaf/verifications/d1',
+            resourceType: 'raw',
+            uploadedAt: new Date(),
+          },
+        ],
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({ _id: VALID_ID });
+      assetCleanupService.recordPendingAssets.mockResolvedValue(undefined);
+      assetCleanupService.deleteAssetsNow.mockResolvedValue([]);
+
+      const result = await service.remove(VALID_ID, ownerUser);
+
+      const expectedAssets = [
+        { publicId: 'shafaf/properties/1', resourceType: 'image' },
+        { publicId: 'shafaf/properties/2', resourceType: 'image' },
+        { publicId: 'shafaf/verifications/d1', resourceType: 'raw' },
+      ];
+      expect(assetCleanupService.recordPendingAssets).toHaveBeenCalledWith(
+        expectedAssets,
+      );
+      expect(assetCleanupService.deleteAssetsNow).toHaveBeenCalledWith(
+        expectedAssets,
+      );
+      expect(result).toEqual({ deleted: true });
+    });
+
+    it('keeps the soft delete successful when asset cleanup fails', async () => {
+      const doc = {
+        ...buildDoc(OWNER_ID),
+        images: [{ url: 'https://x/1.jpg', publicId: 'img-1' }],
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({ _id: VALID_ID });
+      assetCleanupService.recordPendingAssets.mockRejectedValue(
+        new Error('mongo down'),
+      );
+      assetCleanupService.deleteAssetsNow.mockRejectedValue(
+        new Error('cleanup down'),
+      );
+
+      const result = await service.remove(VALID_ID, ownerUser);
+
+      expect(result).toEqual({ deleted: true });
+      expect(propertyModel.findOneAndUpdate).toHaveBeenCalled();
+    });
+
+    it('still deletes when some assets fail and reports them pending', async () => {
+      const doc = {
+        ...buildDoc(OWNER_ID),
+        images: [
+          { url: 'https://x/1.jpg', publicId: 'img-ok' },
+          { url: 'https://x/2.jpg', publicId: 'img-fail' },
+        ],
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({ _id: VALID_ID });
+      assetCleanupService.recordPendingAssets.mockResolvedValue(undefined);
+      assetCleanupService.deleteAssetsNow.mockResolvedValue(['img-fail']);
+
+      const result = await service.remove(VALID_ID, ownerUser);
+
+      expect(result).toEqual({ deleted: true });
+      expect(assetCleanupService.deleteAssetsNow).toHaveBeenCalled();
+    });
+
+    it('does not touch asset cleanup for an already deleted property', async () => {
+      const doc = {
+        ...buildDoc(OWNER_ID),
+        deletedAt: new Date(),
+        images: [{ url: 'https://x/1.jpg', publicId: 'img-1' }],
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.remove(VALID_ID, ownerUser);
+
+      expect(assetCleanupService.recordPendingAssets).not.toHaveBeenCalled();
+      expect(assetCleanupService.deleteAssetsNow).not.toHaveBeenCalled();
+    });
+
+    it('skips asset cleanup entirely when the property has no assets', async () => {
+      const doc = buildDoc(OWNER_ID);
+      propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({ _id: VALID_ID });
+
+      await service.remove(VALID_ID, ownerUser);
+
+      expect(assetCleanupService.recordPendingAssets).not.toHaveBeenCalled();
+      expect(assetCleanupService.deleteAssetsNow).not.toHaveBeenCalled();
     });
   });
 
@@ -1118,11 +1222,42 @@ describe('PropertiesService', () => {
       expect(doc.save).toHaveBeenCalledTimes(1);
     });
 
-    it('still confirms a property hidden by verification rejection', async () => {
+    it('rejects confirming a property hidden by verification rejection', async () => {
       const doc = {
         ...buildDoc('hidden'),
         hiddenByReport: false,
         hiddenByVerificationRejection: true,
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      const previousConfirmedAt = doc.lastConfirmedAt;
+
+      await expect(service.confirm(VALID_ID, ownerUser)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(doc.save).not.toHaveBeenCalled();
+      expect(doc.status).toBe('hidden');
+      expect(doc.hiddenByVerificationRejection).toBe(true);
+      expect(doc.lastConfirmedAt).toBe(previousConfirmedAt);
+    });
+
+    it('rejects confirming a verification-rejected property for admins too', async () => {
+      const doc = {
+        ...buildDoc('hidden'),
+        hiddenByVerificationRejection: true,
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await expect(service.confirm(VALID_ID, adminUser)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(doc.save).not.toHaveBeenCalled();
+    });
+
+    it('still confirms a hidden property without the rejection flag', async () => {
+      const doc = {
+        ...buildDoc('hidden'),
+        hiddenByReport: false,
+        hiddenByVerificationRejection: false,
       };
       propertyModel.findById.mockResolvedValue(doc);
 
@@ -1190,6 +1325,7 @@ describe('PropertiesService', () => {
       });
       const fence = {
         reportId: REPORT_ID_FOR_FENCE,
+        propertyId: VALID_ID,
         token: new Types.ObjectId(),
       };
 
@@ -1212,6 +1348,7 @@ describe('PropertiesService', () => {
       await expect(
         service.hideAsAdmin(VALID_ID, true, {
           reportId: REPORT_ID_FOR_FENCE,
+          propertyId: VALID_ID,
           token: new Types.ObjectId(),
         }),
       ).rejects.toThrow(ConflictException);
@@ -1633,6 +1770,253 @@ describe('PropertiesService', () => {
       expect(result).toEqual({ deleted: true });
       expect(doc.deleteOne).not.toHaveBeenCalled();
       expect(cloudinaryService.deleteImage).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('amenity fields', () => {
+    const ownerUser = { id: OWNER_ID, role: ROLES.USER };
+
+    it('creates a property with all three amenities', async () => {
+      usersService.findOne.mockResolvedValue({ _id: OWNER_ID });
+      propertyModel.create.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID }),
+      });
+
+      await service.create(
+        {
+          ...createDto,
+          hasSolarPower: true,
+          nearUniversity: true,
+          nearTransportation: false,
+        },
+        OWNER_ID,
+      );
+
+      expect(propertyModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hasSolarPower: true,
+          nearUniversity: true,
+          nearTransportation: false,
+        }),
+      );
+    });
+
+    it('creates a property without amenities (schema defaults apply)', async () => {
+      usersService.findOne.mockResolvedValue({ _id: OWNER_ID });
+      propertyModel.create.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID }),
+      });
+
+      await service.create(createDto, OWNER_ID);
+
+      const payload = propertyModel.create.mock.calls[0][0] as Record<
+        string,
+        unknown
+      >;
+      expect(payload).not.toHaveProperty('hasSolarPower');
+      expect(payload).not.toHaveProperty('nearUniversity');
+      expect(payload).not.toHaveProperty('nearTransportation');
+    });
+
+    it('updates a single amenity without touching the others', async () => {
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        hasSolarPower: false,
+        nearUniversity: false,
+        nearTransportation: false,
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.update(
+        VALID_ID,
+        { hasSolarPower: true },
+        ownerUser,
+      );
+
+      expect(doc.set).toHaveBeenCalledWith('hasSolarPower', true);
+      expect(doc.set).not.toHaveBeenCalledWith('nearUniversity', expect.anything());
+      expect(doc.set).not.toHaveBeenCalledWith(
+        'nearTransportation',
+        expect.anything(),
+      );
+    });
+
+    it('rejects internal fields even if smuggled into the update DTO', async () => {
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.update(
+        VALID_ID,
+        {
+          hasSolarPower: true,
+          status: 'rented',
+          owner: OTHER_ID,
+          deletedAt: new Date(),
+        } as never,
+        ownerUser,
+      );
+
+      expect(doc.set).toHaveBeenCalledWith('hasSolarPower', true);
+      expect(doc.set).not.toHaveBeenCalledWith('status', expect.anything());
+      expect(doc.set).not.toHaveBeenCalledWith('owner', expect.anything());
+      expect(doc.set).not.toHaveBeenCalledWith('deletedAt', expect.anything());
+    });
+
+    it.each([
+      ['hasSolarPower', true],
+      ['nearUniversity', true],
+      ['nearTransportation', true],
+    ] as const)('filters %s=true', async (field, value) => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findAll({ page: 1, limit: 10, [field]: value } as never);
+
+      expect(propertyModel.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'active',
+          deletedAt: null,
+          [field]: true,
+        }),
+      );
+    });
+
+    it.each([
+      'hasSolarPower',
+      'nearUniversity',
+      'nearTransportation',
+    ] as const)('filters %s=false matching explicit false and legacy docs only', async (field) => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findAll({ page: 1, limit: 10, [field]: false } as never);
+
+      // Matches explicit `false` and documents missing the field entirely;
+      // excludes null and any non-boolean value.
+      expect(propertyModel.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          $and: [
+            { $or: [{ [field]: false }, { [field]: { $exists: false } }] },
+          ],
+        }),
+      );
+    });
+
+    it('combines multiple amenity filters with existing filters', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findAll({
+        page: 1,
+        limit: 10,
+        propertyType: 'student',
+        neighborhood: 'الزقزقانية',
+        minPrice: 1000,
+        hasSolarPower: true,
+        nearUniversity: true,
+        nearTransportation: false,
+      } as never);
+
+      expect(propertyModel.find).toHaveBeenCalledWith({
+        status: 'active',
+        deletedAt: null,
+        propertyType: 'student',
+        neighborhood: 'الزقزقانية',
+        price: { $gte: 1000 },
+        hasSolarPower: true,
+        nearUniversity: true,
+        $and: [
+          {
+            $or: [
+              { nearTransportation: false },
+              { nearTransportation: { $exists: false } },
+            ],
+          },
+        ],
+      });
+    });
+
+    it('combines two false amenity filters into separate $and clauses', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findAll({
+        page: 1,
+        limit: 10,
+        hasSolarPower: false,
+        nearTransportation: false,
+      } as never);
+
+      const filter = propertyModel.find.mock.calls[0][0] as Record<
+        string,
+        unknown
+      >;
+      expect(filter.$and).toEqual([
+        {
+          $or: [
+            { hasSolarPower: false },
+            { hasSolarPower: { $exists: false } },
+          ],
+        },
+        {
+          $or: [
+            { nearTransportation: false },
+            { nearTransportation: { $exists: false } },
+          ],
+        },
+      ]);
+    });
+
+    it('ignores the removed hasWellWater query param entirely', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      // Even if a caller bypasses DTO validation, the field is not in
+      // AMENITY_FILTER_FIELDS so it never reaches the Mongo filter.
+      await service.findAll({
+        page: 1,
+        limit: 10,
+        hasWellWater: true,
+      } as never);
+
+      const filter = propertyModel.find.mock.calls[0][0] as Record<
+        string,
+        unknown
+      >;
+      expect(filter).toEqual({ status: 'active', deletedAt: null });
+    });
+
+    it('does not leak amenity filters into the filters object whitelist', async () => {
+      const chain = queryChain();
+      propertyModel.find.mockReturnValue(chain);
+      propertyModel.countDocuments.mockResolvedValue(0);
+
+      await service.findAll({
+        page: 1,
+        limit: 10,
+        filters: { hasSolarPower: true, status: 'rented' },
+      } as never);
+
+      const filter = propertyModel.find.mock.calls[0][0] as Record<
+        string,
+        unknown
+      >;
+      // filters{} whitelist only allows propertyType/neighborhood — the
+      // smuggled amenity key must not reach the query.
+      expect(filter).toEqual({ status: 'active', deletedAt: null });
     });
   });
 });

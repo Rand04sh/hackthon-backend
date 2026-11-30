@@ -41,7 +41,9 @@ function mockReport(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
   doc.populate = vi.fn().mockReturnValue(doc);
-  doc.lean = vi.fn().mockResolvedValue(doc.toObject());
+  doc.lean = vi
+    .fn()
+    .mockResolvedValue((doc.toObject as () => unknown)());
   return doc;
 }
 

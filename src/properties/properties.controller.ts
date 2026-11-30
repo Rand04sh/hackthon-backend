@@ -53,6 +53,9 @@ const propertyFormFields = {
   bedrooms: { type: 'integer', minimum: 0 },
   bathrooms: { type: 'integer', minimum: 0 },
   area: { type: 'number', minimum: 0 },
+  hasSolarPower: { type: 'boolean', example: true },
+  nearUniversity: { type: 'boolean', example: true },
+  nearTransportation: { type: 'boolean', example: false },
 };
 
 const imagesFormField = {

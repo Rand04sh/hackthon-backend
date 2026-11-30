@@ -29,10 +29,10 @@ describe('Reviews & Contact Requests on deleted properties (integration)', () =>
     await closeTestApp(ctx);
   });
 
-  async function createProperty(token: string) {
+  async function createProperty(token: string, overrides = {}) {
     const res = await attachProperty(
       request(app.getHttpServer()).post('/properties').set(authHeader(token)),
-      propertyFields(),
+      propertyFields(overrides),
     ).expect(201);
     return res.body._id as string;
   }

@@ -40,9 +40,9 @@ export class ContactRequestsController {
   @ApiOperation({ summary: 'List my contact requests' })
   findMy(
     @Query() query: PaginationQueryDto,
-    @Req() request: { user: { id: string } },
+    @Req() request: { user: { id: string; role: string } },
   ) {
-    return this.contactRequestsService.findMy(request.user.id, query);
+    return this.contactRequestsService.findMy(request.user, query);
   }
 
   @Get(':id')

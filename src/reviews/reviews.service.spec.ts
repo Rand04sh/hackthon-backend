@@ -18,7 +18,6 @@ const OWNER_ID = '64b64c5f2f1a2b3c4d5e6f71';
 const OTHER_ID = '64b64c5f2f1a2b3c4d5e6f99';
 const PROPERTY_ID = '64b64c5f2f1a2b3c4d5e6f72';
 const CONTACT_REQUEST_ID = '64b64c5f2f1a2b3c4d5e6f73';
-const OTHER_CONTACT_REQUEST_ID = '64b64c5f2f1a2b3c4d5e6f75';
 const REVIEW_ID = '64b64c5f2f1a2b3c4d5e6f74';
 
 const populatedReview = {
@@ -65,6 +64,7 @@ describe('ReviewsService', () => {
   const reviewModel = {
     create: vi.fn(),
     find: vi.fn(),
+    findOne: vi.fn(),
     findById: vi.fn(),
     countDocuments: vi.fn(),
     aggregate: vi.fn(),
@@ -112,6 +112,9 @@ describe('ReviewsService', () => {
       });
       reviewModel.create.mockResolvedValue({ _id: REVIEW_ID });
       reviewModel.findById.mockReturnValue(populatedQuery(populatedReview));
+      reviewModel.findOne.mockReturnValue({
+        lean: vi.fn().mockResolvedValue(null),
+      });
     });
 
     it('creates a review derived from the confirmed contact request', async () => {
@@ -194,27 +197,46 @@ describe('ReviewsService', () => {
       await expect(service.create(dto, USER_ID)).rejects.toThrow('db down');
     });
 
-    it('allows a second review for the same property via a different contact request', async () => {
-      const otherContactRequest = {
+    it('rejects a second review for the same property via a different contact request', async () => {
+      reviewModel.findOne.mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ _id: REVIEW_ID }),
+      });
+
+      await expect(service.create(dto, USER_ID)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(reviewModel.findOne).toHaveBeenCalledWith({
+        user: expect.any(Types.ObjectId),
+        property: expect.any(Types.ObjectId),
+      });
+      expect(reviewModel.create).not.toHaveBeenCalled();
+    });
+
+    it('scopes the duplicate check to the requesting user and property', async () => {
+      await service.create(dto, USER_ID);
+
+      expect(reviewModel.findOne).toHaveBeenCalledWith({
+        user: new Types.ObjectId(USER_ID),
+        property: new Types.ObjectId(PROPERTY_ID),
+      });
+    });
+
+    it('allows reviewing a different property for the same user', async () => {
+      const OTHER_PROPERTY_ID = '64b64c5f2f1a2b3c4d5e6f76';
+      const otherCr = {
         ...confirmedContactRequest,
-        _id: new Types.ObjectId(OTHER_CONTACT_REQUEST_ID),
+        property: new Types.ObjectId(OTHER_PROPERTY_ID),
       };
-      contactRequestsService.findConfirmedForUser
-        .mockResolvedValueOnce(confirmedContactRequest)
-        .mockResolvedValueOnce(otherContactRequest);
-      reviewModel.create.mockResolvedValue({ _id: REVIEW_ID });
-      reviewModel.findById.mockReturnValue(populatedQuery(populatedReview));
+      contactRequestsService.findConfirmedForUser.mockResolvedValue(otherCr);
+      propertiesService.findExisting.mockResolvedValue({
+        owner: new Types.ObjectId(OWNER_ID),
+      });
 
       await service.create(dto, USER_ID);
-      await service.create(
-        { ...dto, contactRequestId: OTHER_CONTACT_REQUEST_ID },
-        USER_ID,
-      );
 
-      expect(reviewModel.create).toHaveBeenCalledTimes(2);
-      expect(reviewModel.create).toHaveBeenLastCalledWith(
+      expect(reviewModel.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          contactRequest: otherContactRequest._id,
+          property: new Types.ObjectId(OTHER_PROPERTY_ID),
         }),
       );
     });
@@ -292,6 +314,30 @@ describe('ReviewsService', () => {
         NotFoundException,
       );
     });
+
+    it('lets admins list reviews of a soft-deleted property', async () => {
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+
+      const result = await service.findByProperty(PROPERTY_ID, query, {
+        role: 'admin',
+      });
+
+      expect(reviewModel.find).toHaveBeenCalled();
+      expect(result.data).toHaveLength(1);
+    });
+
+    it('still rejects deleted-property reviews for regular users', async () => {
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+
+      await expect(
+        service.findByProperty(PROPERTY_ID, query, { role: 'user' }),
+      ).rejects.toThrow(NotFoundException);
+      expect(reviewModel.find).not.toHaveBeenCalled();
+    });
   });
 
   describe('findMy', () => {
@@ -354,6 +400,34 @@ describe('ReviewsService', () => {
       await expect(service.findOne(REVIEW_ID)).rejects.toThrow(
         NotFoundException,
       );
+    });
+
+    it('lets admins read a review whose property was soft-deleted', async () => {
+      reviewModel.findById.mockReturnValue({
+        populate: vi.fn().mockResolvedValue(undefined),
+        toObject: () => populatedReview,
+      });
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+
+      await expect(
+        service.findOne(REVIEW_ID, { role: 'admin' }),
+      ).resolves.toEqual(populatedReview);
+    });
+
+    it('still hides deleted-property reviews from regular users', async () => {
+      reviewModel.findById.mockReturnValue({
+        populate: vi.fn().mockResolvedValue(undefined),
+        toObject: () => populatedReview,
+      });
+      propertiesService.findExisting.mockRejectedValue(
+        new NotFoundException('Property not found'),
+      );
+
+      await expect(
+        service.findOne(REVIEW_ID, { role: 'user' }),
+      ).rejects.toThrow(NotFoundException);
     });
   });
 

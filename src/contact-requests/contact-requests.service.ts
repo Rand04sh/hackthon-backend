@@ -99,13 +99,17 @@ export class ContactRequestsService {
     return this.toPopulated(created._id);
   }
 
-  async findMy(userId: string, query: PaginationQueryDto) {
-    this.assertValidId(userId);
+  async findMy(user: RequestUser, query: PaginationQueryDto) {
+    this.assertValidId(user.id);
     const { filter, sort, skip, limit } = buildQuery(query, {
       sortableFields: ['createdAt', 'contactedAt', 'status'],
       filterableFields: ['status', 'method'],
     });
-    filter.user = new Types.ObjectId(userId);
+    // Admins review all requests (including historical ones on deleted
+    // properties); everyone else only sees their own.
+    if (user.role !== ROLES.ADMIN) {
+      filter.user = new Types.ObjectId(user.id);
+    }
 
     const [data, total] = await Promise.all([
       this.contactRequestModel
