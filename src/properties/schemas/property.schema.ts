@@ -10,11 +10,49 @@ export type Neighborhood = (typeof NEIGHBORHOODS)[number];
 export const HOUSING_TYPES = ['student', 'family'] as const;
 export type HousingType = (typeof HOUSING_TYPES)[number];
 
-export const PROPERTY_STATUSES = ['active', 'hidden', 'rented'] as const;
+export const PROPERTY_STATUSES = [
+  'active',
+  'hidden',
+  'rented',
+  'pending',
+  'rejected',
+  'unavailable',
+] as const;
 export type PropertyStatus = (typeof PROPERTY_STATUSES)[number];
 
-export const PROPERTY_CURRENCIES = ['SYP'] as const;
+export const PROPERTY_CURRENCIES = ['SYP', 'USD'] as const;
 export type PropertyCurrency = (typeof PROPERTY_CURRENCIES)[number];
+
+export const LISTING_TYPES = ['rent', 'sale'] as const;
+export type ListingType = (typeof LISTING_TYPES)[number];
+
+export const PRICE_PERIODS = ['monthly', 'yearly', 'total'] as const;
+export type PricePeriod = (typeof PRICE_PERIODS)[number];
+
+export const PROPERTY_CITY = 'اللاذقية';
+
+export const FEATURE_KEYS = [
+  'solarPower',
+  'waterWell',
+  'furnished',
+  'elevator',
+  'nearUniversity',
+  'nearTransportation',
+  'transportProvided',
+  'internet',
+] as const;
+export type FeatureKey = (typeof FEATURE_KEYS)[number];
+
+// Approximate Latakia metro bounding box used ONLY as a plausibility check
+// on submitted coordinates. It does NOT represent exact neighborhood
+// boundaries — no reliable machine-readable boundaries exist for
+// الدعتور / الزقزقانية, so per-neighborhood geofencing is not claimed.
+export const LATAKIA_BBOX = {
+  minLat: 35.45,
+  maxLat: 35.65,
+  minLng: 35.65,
+  maxLng: 35.95,
+} as const;
 
 export const VERIFICATION_STATUSES = [
   'unsubmitted',
@@ -38,6 +76,22 @@ export interface PropertyImage {
   publicId: string;
 }
 
+export interface PropertyLocation {
+  lat: number;
+  lng: number;
+}
+
+export interface PropertyFeatures {
+  solarPower: boolean;
+  waterWell: boolean;
+  furnished: boolean;
+  elevator: boolean;
+  nearUniversity: boolean;
+  nearTransportation: boolean;
+  transportProvided: boolean;
+  internet: boolean;
+}
+
 @Schema({ timestamps: true })
 export class Property {
   @Prop({ required: true })
@@ -51,6 +105,52 @@ export class Property {
 
   @Prop({ type: String, required: true, enum: NEIGHBORHOODS })
   neighborhood: Neighborhood;
+
+  // Always 'اللاذقية' — set server-side, never trusted from the client.
+  @Prop({ type: String, default: 'اللاذقية' })
+  city: string;
+
+  @Prop({ type: String, enum: LISTING_TYPES })
+  listingType?: ListingType;
+
+  @Prop()
+  address?: string;
+
+  @Prop({
+    type: {
+      lat: { type: Number, required: true },
+      lng: { type: Number, required: true },
+    },
+    _id: false,
+  })
+  location?: PropertyLocation;
+
+  @Prop({ type: Date })
+  availableFrom?: Date;
+
+  @Prop({ type: String, enum: PRICE_PERIODS })
+  pricePeriod?: PricePeriod;
+
+  @Prop({ type: Number })
+  floor?: number;
+
+  @Prop()
+  ownerPhone?: string;
+
+  @Prop({
+    type: {
+      solarPower: { type: Boolean, default: false },
+      waterWell: { type: Boolean, default: false },
+      furnished: { type: Boolean, default: false },
+      elevator: { type: Boolean, default: false },
+      nearUniversity: { type: Boolean, default: false },
+      nearTransportation: { type: Boolean, default: false },
+      transportProvided: { type: Boolean, default: false },
+      internet: { type: Boolean, default: false },
+    },
+    default: {},
+  })
+  features?: PropertyFeatures;
 
   @Prop({ required: true, min: 0 })
   price: number;

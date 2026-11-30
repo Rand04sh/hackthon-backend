@@ -15,8 +15,11 @@ export class User {
   @Prop({ required: true, select: false })
   password: string;
 
-  @Prop({ enum: ['user', 'admin'], default: 'user' })
+  @Prop({ enum: ['seeker', 'owner', 'admin'], default: 'seeker' })
   role: string;
+
+  @Prop({ enum: ['active', 'suspended'], default: 'active' })
+  status: string;
 
   @Prop()
   deletedAt?: Date;

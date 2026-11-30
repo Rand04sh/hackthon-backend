@@ -24,6 +24,7 @@ import {
   PropertyDocument,
   VerificationDocument,
 } from './schemas/property.schema.js';
+import { toApiProperty } from './property.serializer.js';
 
 interface RequestUser {
   id: string;
@@ -68,6 +69,14 @@ export class OwnershipVerificationService {
     property.verificationRejectionReason = undefined;
     property.verificationReviewedBy = undefined;
     property.verificationReviewedAt = undefined;
+    // Resubmission puts the listing back under review: lift the rejection
+    // hide so it is not stuck in the rejected/expired state.
+    if (property.hiddenByVerificationRejection) {
+      property.hiddenByVerificationRejection = false;
+      if (property.status === 'hidden' || property.status === 'rejected') {
+        property.status = 'pending';
+      }
+    }
 
     try {
       await property.save();
@@ -77,7 +86,7 @@ export class OwnershipVerificationService {
     }
 
     await this.deleteDocumentsQuietly(previousDocuments);
-    return property.toObject();
+    return toApiProperty(property.toObject());
   }
 
   async listPending(query: PaginationQueryDto, user: RequestUser) {
@@ -85,8 +94,13 @@ export class OwnershipVerificationService {
     const { filter, sort, skip, limit } = buildQuery(query, {
       sortableFields: ['verificationSubmittedAt', 'createdAt'],
     });
-    filter.verificationStatus = 'pending';
     filter.deletedAt = null;
+    // The admin queue covers both fresh ownership submissions and listings
+    // republished as 'pending' after an edit.
+    filter.$or = [
+      { verificationStatus: 'pending' },
+      { status: 'pending' },
+    ];
     if (Object.keys(sort).length === 0) {
       sort.verificationSubmittedAt = 1;
     }
@@ -102,15 +116,27 @@ export class OwnershipVerificationService {
       this.propertyModel.countDocuments(filter),
     ]);
 
-    return { data, meta: paginationMeta(total, query) };
+    return {
+      data: data.map((property) => toApiProperty(property)),
+      meta: paginationMeta(total, query),
+    };
   }
 
   async getDocumentUrls(propertyId: string, user: RequestUser) {
-    this.assertAdmin(user);
     this.assertValidId(propertyId);
     const property = await this.propertyModel.findById(propertyId).lean();
     if (!property || property.deletedAt) {
       throw new NotFoundException(`Property ${propertyId} not found`);
+    }
+    // Admins moderate every listing; owners may inspect their own documents.
+    const ownerRef = property.owner as { _id?: unknown } | undefined;
+    const ownerId = ownerRef?._id
+      ? String(ownerRef._id)
+      : String(property.owner);
+    if (user.role !== ROLES.ADMIN && ownerId !== user.id) {
+      throw new ForbiddenException(
+        'Only the property owner or an admin can view verification documents',
+      );
     }
     const documents = property.verificationDocuments ?? [];
     return documents.map((doc) => ({
@@ -128,18 +154,29 @@ export class OwnershipVerificationService {
   async approve(propertyId: string, user: RequestUser) {
     this.assertAdmin(user);
     const property = await this.findPropertyOrThrow(propertyId);
-    this.assertPending(property);
 
-    property.verificationStatus = 'approved';
-    property.verificationRejectionReason = undefined;
-    property.verificationReviewedBy = new Types.ObjectId(user.id);
-    property.verificationReviewedAt = new Date();
-    if (property.status === 'hidden' && property.hiddenByVerificationRejection) {
+    const verificationPending = property.verificationStatus === 'pending';
+    const publicationPending = property.status === 'pending';
+    const hiddenByRejection =
+      property.status === 'hidden' && property.hiddenByVerificationRejection;
+    if (!verificationPending && !publicationPending && !hiddenByRejection) {
+      throw new ConflictException(
+        `Nothing to approve: verification is ${property.verificationStatus}, status is ${property.status}`,
+      );
+    }
+
+    if (verificationPending) {
+      property.verificationStatus = 'approved';
+      property.verificationRejectionReason = undefined;
+      property.verificationReviewedBy = new Types.ObjectId(user.id);
+      property.verificationReviewedAt = new Date();
+    }
+    if (publicationPending || hiddenByRejection || property.status === 'rejected') {
       property.status = 'active';
     }
     property.hiddenByVerificationRejection = false;
     await property.save();
-    return property.toObject();
+    return toApiProperty(property.toObject());
   }
 
   async reject(propertyId: string, user: RequestUser, reason: string) {
@@ -148,21 +185,37 @@ export class OwnershipVerificationService {
       throw new BadRequestException('Rejection reason is required');
     }
     const property = await this.findPropertyOrThrow(propertyId);
-    this.assertPending(property);
 
-    property.verificationStatus = 'rejected';
+    const verificationPending = property.verificationStatus === 'pending';
+    const publicationPending = property.status === 'pending';
+    if (!verificationPending && !publicationPending) {
+      throw new ConflictException(
+        `Nothing to reject: verification is ${property.verificationStatus}, status is ${property.status}`,
+      );
+    }
+
     property.verificationRejectionReason = reason.trim();
     property.verificationReviewedBy = new Types.ObjectId(user.id);
     property.verificationReviewedAt = new Date();
-    if (property.status === 'active') {
-      property.status = 'hidden';
-      property.hiddenByVerificationRejection = true;
+    if (verificationPending) {
+      property.verificationStatus = 'rejected';
     }
+    // Hide live/pending listings; already-unavailable ones stay put but
+    // still carry the rejection flag so the frontend shows 'rejected'.
+    if (property.status === 'active' || property.status === 'pending') {
+      property.status = 'hidden';
+    }
+    property.hiddenByVerificationRejection = true;
     await property.save();
-    return property.toObject();
+    return toApiProperty(property.toObject());
   }
 
-  private async uploadDocuments(
+  /**
+   * Uploads ownership-proof files to Cloudinary without touching any
+   * property document. Used by property creation, which accepts the
+   * document in the same multipart request.
+   */
+  async uploadDocuments(
     files: Express.Multer.File[],
   ): Promise<VerificationDocument[]> {
     const documents: VerificationDocument[] = [];
@@ -195,6 +248,15 @@ export class OwnershipVerificationService {
     }
     const extension = doc.fileName?.split('.').pop();
     return extension || '';
+  }
+
+  /** Public wrapper so PropertiesService can clean up replaced documents. */
+  async deleteDocumentsQuietlyPublic(
+    documents: { publicId: string; resourceType: string }[],
+  ) {
+    await this.deleteDocumentsQuietly(
+      documents as VerificationDocument[],
+    );
   }
 
   private async deleteDocumentsQuietly(documents: VerificationDocument[]) {
@@ -245,14 +307,6 @@ export class OwnershipVerificationService {
       throw new NotFoundException(`Property ${id} not found`);
     }
     return property;
-  }
-
-  private assertPending(property: PropertyDocument) {
-    if (property.verificationStatus !== 'pending') {
-      throw new ConflictException(
-        `Verification is ${property.verificationStatus}, expected pending`,
-      );
-    }
   }
 
   private assertAdmin(user: RequestUser) {

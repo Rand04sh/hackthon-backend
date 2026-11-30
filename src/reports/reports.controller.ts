@@ -71,6 +71,19 @@ export class ReportsController {
     return this.reportsService.accept(id, request.user, dto);
   }
 
+  @Post(':id/resolve')
+  @UseGuards(RolesGuard)
+  @Roles(ROLES.ADMIN)
+  @ApiOperation({
+    summary: 'Mark a report as resolved without property action (admin only)',
+  })
+  resolve(
+    @Param('id') id: string,
+    @Req() request: { user: { id: string; role: string } },
+  ) {
+    return this.reportsService.resolve(id, request.user);
+  }
+
   @Post(':id/reject')
   @UseGuards(RolesGuard)
   @Roles(ROLES.ADMIN)

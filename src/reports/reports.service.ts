@@ -22,9 +22,11 @@ import { AcceptReportDto } from './dto/accept-report.dto.js';
 import { CreateReportDto } from './dto/create-report.dto.js';
 import { RejectReportDto } from './dto/reject-report.dto.js';
 import {
+  REPORT_REASONS,
   Report,
   ReportDocument,
   type ReportAction,
+  type ReportReason,
 } from './schemas/report.schema.js';
 
 interface RequestUser {
@@ -33,7 +35,7 @@ interface RequestUser {
 }
 
 const POPULATE = [
-  { path: 'reporter', select: 'name' },
+  { path: 'reporter', select: 'name email' },
   { path: 'reviewedBy', select: 'name' },
   {
     path: 'property',
@@ -86,13 +88,28 @@ export class ReportsService {
       );
     }
 
+    // The frontend sends a free-text reason; legacy clients may still send
+    // one of the enum codes. Free text is stored as details under 'OTHER'.
+    const isLegacyCode = (REPORT_REASONS as readonly string[]).includes(
+      createReportDto.reason,
+    );
+    const reason: ReportReason = isLegacyCode
+      ? (createReportDto.reason as ReportReason)
+      : 'OTHER';
+    const details = isLegacyCode
+      ? createReportDto.details
+      : [createReportDto.reason, createReportDto.details]
+          .filter(Boolean)
+          .join(' — ')
+          .slice(0, 1000);
+
     let created;
     try {
       created = await this.reportModel.create({
         reporter: new Types.ObjectId(userId),
         property: new Types.ObjectId(createReportDto.propertyId),
-        reason: createReportDto.reason,
-        details: createReportDto.details,
+        reason,
+        details,
       });
     } catch (error) {
       this.throwIfDuplicatePending(error);
@@ -119,14 +136,77 @@ export class ReportsService {
       this.reportModel.countDocuments(filter),
     ]);
 
-    return { data, meta: paginationMeta(total, query) };
+    return {
+      data: data.map((report) => this.toFrontendReport(report)),
+      meta: paginationMeta(total, query),
+    };
   }
 
   async findOne(id: string, user: RequestUser) {
     this.assertAdmin(user);
     const report = await this.findByIdOrThrow(id);
     await report.populate(POPULATE);
-    return report.toObject();
+    return this.toFrontendReport(report.toObject());
+  }
+
+  /**
+   * Frontend "resolve" action: marks a pending report as handled without
+   * applying hide/delete moderation (the detailed accept/reject flow with
+   * property actions remains available for admins who need it).
+   */
+  async resolve(id: string, user: RequestUser) {
+    this.assertAdmin(user);
+    this.assertValidId(id);
+    const updated = await this.reportModel.findOneAndUpdate(
+      { _id: id, status: 'PENDING' },
+      {
+        $set: {
+          status: 'ACCEPTED',
+          action: 'NONE',
+          reviewedBy: new Types.ObjectId(user.id),
+          reviewedAt: new Date(),
+        },
+        $unset: {
+          processingBy: 1,
+          processingToken: 1,
+          processingUntil: 1,
+          processingAction: 1,
+          processingNote: 1,
+        },
+      },
+      { new: true },
+    );
+    if (!updated) {
+      throw new ConflictException('Report is missing or already resolved');
+    }
+    const populated = await this.reportModel
+      .findById(id)
+      .populate(POPULATE)
+      .lean();
+    return this.toFrontendReport(populated);
+  }
+
+  /** Serializes a populated report into the frontend PropertyReport shape. */
+  private toFrontendReport(report: unknown) {
+    const r = report as Record<string, unknown>;
+    const reporter = r.reporter as
+      | { name?: string; email?: string }
+      | undefined;
+    const property = r.property as
+      | { _id?: unknown; title?: string }
+      | undefined;
+    return {
+      id: String(r._id),
+      propertyId: property?._id
+        ? String(property._id)
+        : String(r.property ?? ''),
+      propertyTitle: property?.title ?? '',
+      reporterName: reporter?.name ?? '',
+      reporterEmail: reporter?.email ?? '',
+      reason: r.details ?? r.reason,
+      status: r.status === 'PENDING' ? 'open' : 'resolved',
+      createdAt: r.createdAt,
+    };
   }
 
   async accept(id: string, user: RequestUser, dto: AcceptReportDto) {
@@ -428,7 +508,11 @@ export class ReportsService {
   }
 
   private async toPopulated(id: Types.ObjectId) {
-    return this.reportModel.findById(id).populate(POPULATE).lean();
+    const report = await this.reportModel
+      .findById(id)
+      .populate(POPULATE)
+      .lean();
+    return this.toFrontendReport(report);
   }
 
   private assertAdmin(user: RequestUser) {

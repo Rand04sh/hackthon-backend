@@ -1,8 +1,10 @@
 
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsEmail,
+  IsIn,
   IsNotEmpty,
+  IsOptional,
   IsString,
   IsByteLength,
   MinLength,
@@ -23,4 +25,10 @@ export class RegisterDto {
   @MinLength(8)
   @IsByteLength(1, 72)
   password: string;
+
+  @ApiPropertyOptional({ enum: ['seeker', 'owner'], default: 'seeker' })
+  @IsOptional()
+  @IsString()
+  @IsIn(['seeker', 'owner'])
+  role?: 'seeker' | 'owner';
 }
