@@ -11,6 +11,7 @@ import {
   Min,
   ValidateIf,
 } from 'class-validator';
+import { toStrictBoolean } from '../../common/transforms/to-strict-boolean.js';
 import {
   HOUSING_TYPES,
   NEIGHBORHOODS,
@@ -75,6 +76,24 @@ export class UpdatePropertyDto {
   @IsNumber()
   @Min(0)
   area?: number;
+
+  @ApiPropertyOptional({ example: true })
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(toStrictBoolean)
+  @IsBoolean()
+  hasSolarPower?: boolean;
+
+  @ApiPropertyOptional({ example: true })
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(toStrictBoolean)
+  @IsBoolean()
+  nearUniversity?: boolean;
+
+  @ApiPropertyOptional({ example: false })
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(toStrictBoolean)
+  @IsBoolean()
+  nearTransportation?: boolean;
 
   @ApiPropertyOptional({
     example: true,

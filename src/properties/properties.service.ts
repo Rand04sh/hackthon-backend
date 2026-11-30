@@ -36,6 +36,12 @@ export interface ReportFence {
   token: Types.ObjectId;
 }
 
+const AMENITY_FILTER_FIELDS = [
+  'hasSolarPower',
+  'nearUniversity',
+  'nearTransportation',
+] as const;
+
 @Injectable()
 export class PropertiesService {
   private readonly logger = new Logger(PropertiesService.name);
@@ -140,6 +146,25 @@ export class PropertiesService {
       if (query.maxPrice !== undefined) {
         (filter.price as Record<string, number>).$lte = query.maxPrice;
       }
+    }
+
+    // Advertiser-declared amenity filters. `false` must match explicit false
+    // AND legacy listings missing the field, but NOT null or non-boolean
+    // values — hence $or instead of $ne:true. Multiple false filters need
+    // $and because a filter document can only have one $or key.
+    const amenityAnd: Record<string, unknown>[] = [];
+    for (const field of AMENITY_FILTER_FIELDS) {
+      const value = query[field];
+      if (value === true) {
+        filter[field] = true;
+      } else if (value === false) {
+        amenityAnd.push({
+          $or: [{ [field]: false }, { [field]: { $exists: false } }],
+        });
+      }
+    }
+    if (amenityAnd.length > 0) {
+      filter.$and = amenityAnd;
     }
 
     return built;
@@ -273,6 +298,11 @@ export class PropertiesService {
         'Property is hidden by an admin report decision',
       );
     }
+    if (property.hiddenByVerificationRejection) {
+      throw new ConflictException(
+        'Property ownership verification was rejected; it cannot be confirmed',
+      );
+    }
     property.lastConfirmedAt = new Date();
     property.status = 'active';
     await property.save();
@@ -397,7 +427,50 @@ export class PropertiesService {
         'Report claim was lost before the property could be deleted',
       );
     }
+    await this.cleanupDeletedPropertyAssets(property);
     return { deleted: true };
+  }
+
+  private collectCloudinaryAssets(
+    property: PropertyDocument,
+  ): { publicId: string; resourceType: string }[] {
+    const assets: { publicId: string; resourceType: string }[] = [];
+    for (const image of property.images ?? []) {
+      assets.push({ publicId: image.publicId, resourceType: 'image' });
+    }
+    for (const doc of property.verificationDocuments ?? []) {
+      assets.push({
+        publicId: doc.publicId,
+        resourceType: doc.resourceType,
+      });
+    }
+    return assets;
+  }
+
+  /**
+   * Removes a soft-deleted property's Cloudinary assets. Pending records are
+   * persisted BEFORE attempting deletion so a crash mid-way never loses track
+   * of them; per-asset failures stay pending for the retry cron. Cleanup
+   * problems never undo or fail the soft delete itself.
+   */
+  private async cleanupDeletedPropertyAssets(property: PropertyDocument) {
+    const assets = this.collectCloudinaryAssets(property);
+    if (assets.length === 0) {
+      return;
+    }
+    try {
+      await this.assetCleanupService.recordPendingAssets(assets);
+      const failed = await this.assetCleanupService.deleteAssetsNow(assets);
+      if (failed.length > 0) {
+        this.logger.warn(
+          `Property ${String(property._id)}: ${failed.length} Cloudinary asset(s) left pending for retry`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `Asset cleanup after deleting property ${String(property._id)} failed: ${(error as Error).message}`,
+      );
+    }
   }
 
   private fencedFilter(

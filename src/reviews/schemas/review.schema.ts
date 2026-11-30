@@ -30,3 +30,7 @@ export class Review {
 }
 
 export const ReviewSchema = SchemaFactory.createForClass(Review);
+
+// One review per user per property — a second confirmed contact request
+// must not allow rating the same listing again.
+ReviewSchema.index({ user: 1, property: 1 }, { unique: true });

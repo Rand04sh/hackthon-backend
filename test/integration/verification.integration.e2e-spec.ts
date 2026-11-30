@@ -322,5 +322,55 @@ describe('Verification flows (integration)', () => {
       expect(approved.body.status).toBe('active');
       expect(approved.body.hiddenByVerificationRejection).toBe(false);
     });
+
+    it('blocks owner confirm after verification rejection until admin approves', async () => {
+      const { token: ownerToken } = await seedAndToken(
+        app,
+        'confirmblock-owner@test.dev',
+      );
+      const adminToken = await makeAdmin(app, 'confirmblock-admin@test.dev');
+      const property = await createProperty(ownerToken);
+      await submitDocuments(ownerToken, property._id).expect(201);
+
+      await request(app.getHttpServer())
+        .post(`/properties/verification/${property._id}/reject`)
+        .set(authHeader(adminToken))
+        .send({ reason: 'ملكية غير مثبتة' })
+        .expect(201);
+
+      // Owner cannot reactivate the rejected listing via confirm.
+      await request(app.getHttpServer())
+        .post(`/properties/${property._id}/confirm`)
+        .set(authHeader(ownerToken))
+        .expect(409);
+
+      const propertyModel = app.get<Model<Property>>(
+        getModelToken(Property.name),
+      );
+      const stillHidden = await propertyModel
+        .findById(property._id)
+        .lean();
+      expect(stillHidden?.status).toBe('hidden');
+      expect(stillHidden?.hiddenByVerificationRejection).toBe(true);
+
+      // Resubmitting alone does not lift the block either.
+      await submitDocuments(ownerToken, property._id).expect(201);
+      await request(app.getHttpServer())
+        .post(`/properties/${property._id}/confirm`)
+        .set(authHeader(ownerToken))
+        .expect(409);
+
+      // Only an admin approval restores the listing.
+      const approved = await request(app.getHttpServer())
+        .post(`/properties/verification/${property._id}/approve`)
+        .set(authHeader(adminToken))
+        .expect(201);
+      expect(approved.body.status).toBe('active');
+      expect(approved.body.hiddenByVerificationRejection).toBe(false);
+
+      await request(app.getHttpServer())
+        .get(`/properties/${property._id}`)
+        .expect(200);
+    });
   });
 });

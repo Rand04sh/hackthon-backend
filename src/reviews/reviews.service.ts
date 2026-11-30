@@ -56,6 +56,16 @@ export class ReviewsService {
       throw new ForbiddenException('You cannot review your own property');
     }
 
+    const existingReview = await this.reviewModel
+      .findOne({
+        user: new Types.ObjectId(userId),
+        property: new Types.ObjectId(String(contactRequest.property)),
+      })
+      .lean();
+    if (existingReview) {
+      throw new ConflictException('You have already reviewed this property');
+    }
+
     let review;
     try {
       review = await this.reviewModel.create({
@@ -72,9 +82,13 @@ export class ReviewsService {
     return this.toPopulated(review._id);
   }
 
-  async findByProperty(propertyId: string, query: PaginationQueryDto) {
+  async findByProperty(
+    propertyId: string,
+    query: PaginationQueryDto,
+    user?: { role?: string },
+  ) {
     this.assertValidId(propertyId);
-    await this.propertiesService.findExisting(propertyId);
+    await this.assertPropertyVisible(propertyId, user);
 
     const { filter, sort, skip, limit } = buildQuery(query, {
       sortableFields: ['createdAt', 'rating'],
@@ -136,9 +150,9 @@ export class ReviewsService {
     return { data, meta: paginationMeta(total, query) };
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, user?: { role?: string }) {
     const review = await this.findByIdOrThrow(id);
-    await this.propertiesService.findExisting(String(review.property));
+    await this.assertPropertyVisible(String(review.property), user);
     await review.populate(POPULATE);
     return review.toObject();
   }
@@ -159,6 +173,28 @@ export class ReviewsService {
     const review = await this.findOwnedOrAdmin(id, user);
     await review.deleteOne();
     return { deleted: true };
+  }
+
+  /**
+   * Public reads require an existing (non-deleted) property. Admins may
+   * still reach historical reviews whose property was soft-deleted — the
+   * records themselves are never removed.
+   */
+  private async assertPropertyVisible(
+    propertyId: string,
+    user?: { role?: string },
+  ) {
+    try {
+      await this.propertiesService.findExisting(propertyId);
+    } catch (error) {
+      if (
+        error instanceof NotFoundException &&
+        user?.role === ROLES.ADMIN
+      ) {
+        return;
+      }
+      throw error;
+    }
   }
 
   private async findOwnedOrAdmin(
@@ -193,7 +229,7 @@ export class ReviewsService {
       error.code === 11000
     ) {
       throw new ConflictException(
-        'A review already exists for this contact request',
+        'A review already exists for this contact request or property',
       );
     }
   }

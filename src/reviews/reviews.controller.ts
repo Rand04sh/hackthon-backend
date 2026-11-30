@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard.js';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto.js';
 import { CreateReviewDto } from './dto/create-review.dto.js';
 import { UpdateReviewDto } from './dto/update-review.dto.js';
@@ -34,14 +35,21 @@ export class ReviewsController {
   }
 
   @Get('property/:propertyId')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({
-    summary: 'List reviews for a property with rating stats',
+    summary:
+      'List reviews for a property with rating stats (admins can read historical reviews of deleted properties)',
   })
   findByProperty(
     @Param('propertyId') propertyId: string,
     @Query() query: PaginationQueryDto,
+    @Req() request: { user?: { role?: string } },
   ) {
-    return this.reviewsService.findByProperty(propertyId, query);
+    return this.reviewsService.findByProperty(
+      propertyId,
+      query,
+      request.user,
+    );
   }
 
   @Get('my')
@@ -56,9 +64,16 @@ export class ReviewsController {
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get a single review' })
-  findOne(@Param('id') id: string) {
-    return this.reviewsService.findOne(id);
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiOperation({
+    summary:
+      'Get a single review (admins can read reviews of deleted properties)',
+  })
+  findOne(
+    @Param('id') id: string,
+    @Req() request: { user?: { role?: string } },
+  ) {
+    return this.reviewsService.findOne(id, request.user);
   }
 
   @Patch(':id')

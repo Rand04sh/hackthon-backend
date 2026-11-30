@@ -3,7 +3,11 @@ import { HydratedDocument } from 'mongoose';
 
 export type AssetCleanupDocument = HydratedDocument<AssetCleanup>;
 
-export const ASSET_CLEANUP_STATUSES = ['pending', 'completed'] as const;
+export const ASSET_CLEANUP_STATUSES = [
+  'pending',
+  'completed',
+  'dead-letter',
+] as const;
 export type AssetCleanupStatus = (typeof ASSET_CLEANUP_STATUSES)[number];
 
 @Schema({ timestamps: true })
@@ -29,6 +33,9 @@ export class AssetCleanup {
 
   @Prop({ type: String })
   lastError?: string;
+
+  @Prop({ type: Date })
+  deadLetterAt?: Date;
 }
 
 export const AssetCleanupSchema =

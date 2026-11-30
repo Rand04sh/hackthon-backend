@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  IsBoolean,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -11,6 +12,7 @@ import {
   Min,
   ValidateIf,
 } from 'class-validator';
+import { toStrictBoolean } from '../../common/transforms/to-strict-boolean.js';
 import {
   HOUSING_TYPES,
   NEIGHBORHOODS,
@@ -72,4 +74,31 @@ export class CreatePropertyDto {
   @IsNumber()
   @Min(0)
   area?: number;
+
+  @ApiPropertyOptional({
+    example: true,
+    description: 'Advertiser-declared: property has solar power',
+  })
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(toStrictBoolean)
+  @IsBoolean()
+  hasSolarPower?: boolean;
+
+  @ApiPropertyOptional({
+    example: true,
+    description: 'Advertiser-declared: property is near a university',
+  })
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(toStrictBoolean)
+  @IsBoolean()
+  nearUniversity?: boolean;
+
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Advertiser-declared: property is near public transport',
+  })
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(toStrictBoolean)
+  @IsBoolean()
+  nearTransportation?: boolean;
 }

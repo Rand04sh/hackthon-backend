@@ -67,6 +67,16 @@ export class Property {
   @Prop({ min: 0 })
   area?: number;
 
+  // Advertiser-declared amenities — not verified measurements.
+  @Prop({ type: Boolean, default: false })
+  hasSolarPower: boolean;
+
+  @Prop({ type: Boolean, default: false })
+  nearUniversity: boolean;
+
+  @Prop({ type: Boolean, default: false })
+  nearTransportation: boolean;
+
   @Prop({
     type: [
       {

@@ -41,10 +41,10 @@ describe('Reports API (integration)', () => {
     await closeTestApp(ctx);
   });
 
-  async function createProperty(token: string) {
+  async function createProperty(token: string, overrides = {}) {
     const res = await attachProperty(
       request(app.getHttpServer()).post('/properties').set(authHeader(token)),
-      propertyFields(),
+      propertyFields(overrides),
     ).expect(201);
     return res.body._id as string;
   }
@@ -446,7 +446,9 @@ describe('Reports API (integration)', () => {
     expect(reportDoc?.processingBy).toBeUndefined();
     expect(reportDoc?.processingToken).toBeUndefined();
     expect(reportDoc?.processingUntil).toBeUndefined();
-    expect(property?.deletedAt || property?.status === 'hidden').toBe(true);
+    expect(Boolean(property?.deletedAt) || property?.status === 'hidden').toBe(
+      true,
+    );
   });
 
   it('fences a stale worker at the property write after losing the claim', async () => {
@@ -741,5 +743,41 @@ describe('Reports API (integration)', () => {
 
     const final = await reportModel.findById(reportId).lean();
     expect(['ACCEPTED', 'REJECTED']).toContain(final?.status);
+  });
+
+  it('keeps reports on soft-deleted properties readable by admins', async () => {
+    const owner = await seedAndToken(app, 'hist-rep-owner@test.dev');
+    const reporter = await seedAndToken(app, 'hist-rep@test.dev');
+    const admin = await makeAdmin(app, 'hist-rep-admin@test.dev');
+    const propertyId = await createProperty(owner.token);
+    const report = await createReport(reporter.token, propertyId);
+    const reportId = report.body._id as string;
+
+    // Owner deletes the property directly; the report stays PENDING.
+    await request(app.getHttpServer())
+      .delete(`/properties/${propertyId}`)
+      .set(authHeader(owner.token))
+      .expect(200);
+
+    const detail = await request(app.getHttpServer())
+      .get(`/reports/${reportId}`)
+      .set(authHeader(admin))
+      .expect(200);
+    expect(detail.body._id).toBe(reportId);
+    expect(detail.body.status).toBe('PENDING');
+
+    const list = await request(app.getHttpServer())
+      .get('/reports')
+      .set(authHeader(admin))
+      .expect(200);
+    expect(
+      list.body.data.some((r: { _id: string }) => r._id === reportId),
+    ).toBe(true);
+
+    // Non-admins still cannot see reports at all.
+    await request(app.getHttpServer())
+      .get(`/reports/${reportId}`)
+      .set(authHeader(reporter.token))
+      .expect(403);
   });
 });

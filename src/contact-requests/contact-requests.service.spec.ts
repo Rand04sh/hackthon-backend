@@ -198,17 +198,40 @@ describe('ContactRequestsService', () => {
       });
       contactRequestModel.countDocuments.mockResolvedValue(1);
 
-      const result = await service.findMy(USER_ID, {
-        page: 1,
-        limit: 10,
-        sortOrder: 'desc',
-      });
+      const result = await service.findMy(
+        { id: USER_ID, role: 'user' },
+        {
+          page: 1,
+          limit: 10,
+          sortOrder: 'desc',
+        },
+      );
 
       expect(contactRequestModel.find).toHaveBeenCalledWith(
         expect.objectContaining({ user: new Types.ObjectId(USER_ID) }),
       );
       expect(result.data).toHaveLength(1);
       expect(result.meta.total).toBe(1);
+    });
+
+    it('returns all requests for admins, including historical ones', async () => {
+      contactRequestModel.find.mockReturnValue({
+        sort: vi.fn().mockReturnThis(),
+        skip: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
+        populate: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockResolvedValue([populatedRequest]),
+      });
+      contactRequestModel.countDocuments.mockResolvedValue(1);
+
+      const result = await service.findMy(
+        { id: OTHER_ID, role: 'admin' },
+        { page: 1, limit: 10, sortOrder: 'desc' },
+      );
+
+      const filter = contactRequestModel.find.mock.calls[0][0];
+      expect(filter.user).toBeUndefined();
+      expect(result.data).toHaveLength(1);
     });
   });
 

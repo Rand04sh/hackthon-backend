@@ -28,7 +28,11 @@ export function createCloudinaryMock() {
       resourceType: 'raw',
       format: 'pdf',
     })),
-    deleteImage: vi.fn(async () => ({ deleted: true })),
+    deleteImage: vi.fn(
+      async (_publicId: string, _resourceType: string) => ({
+        deleted: true,
+      }),
+    ),
     getSignedDocumentUrl: vi.fn(
       () =>
         'https://api.cloudinary.com/v1_1/test/raw/download?signature=test&expires_at=9999999999',
@@ -58,7 +62,7 @@ export async function createTestApp(): Promise<TestContext> {
   const app = moduleRef.createNestApplication();
   // Mirror main.ts: nested query params like filters[status]=x need the
   // extended (qs) parser, which is not the Express default.
-  app.set('query parser', 'extended');
+  app.getHttpAdapter().getInstance().set('query parser', 'extended');
   app.useGlobalFilters(new HttpExceptionFilter());
   app.useGlobalPipes(
     new ValidationPipe({

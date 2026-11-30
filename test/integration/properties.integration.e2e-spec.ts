@@ -1,6 +1,10 @@
 import { INestApplication } from '@nestjs/common';
+import { getModelToken } from '@nestjs/mongoose';
+import type { Model } from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { AssetCleanup } from '../../src/cloudinary/schemas/asset-cleanup.schema.js';
+import { Property } from '../../src/properties/schemas/property.schema.js';
 import {
   attachProperty,
   authHeader,
@@ -9,6 +13,7 @@ import {
   createTestApp,
   JPEG_BUFFER,
   makeAdmin,
+  PDF_BUFFER,
   propertyFields,
   seedAndToken,
   TestContext,
@@ -74,6 +79,17 @@ describe('Properties API (integration)', () => {
       request(app.getHttpServer()).post('/properties').set(authHeader(token)),
       propertyFields({ owner: '64b64c5f2f1a2b3c4d5e6f99', status: 'rented' }),
     ).expect(400);
+  });
+
+  it('rejects the removed hasWellWater field on create and query', async () => {
+    const { token } = await seedAndToken(app, 'wellwater@test.dev');
+    await attachProperty(
+      request(app.getHttpServer()).post('/properties').set(authHeader(token)),
+      propertyFields({ hasWellWater: 'true' }),
+    ).expect(400);
+    await request(app.getHttpServer())
+      .get('/properties?hasWellWater=true')
+      .expect(400);
   });
 
   it('lists only active properties publicly', async () => {
@@ -267,5 +283,88 @@ describe('Properties API (integration)', () => {
       .get('/properties/verification/pending')
       .set(authHeader(token))
       .expect(403);
+  });
+
+  it('cleans up Cloudinary assets when the owner deletes a property', async () => {
+    const { token } = await seedAndToken(app, 'delimg@test.dev');
+    const created = await createProperty(token, {}, true);
+    const propertyId = created.body._id as string;
+    const imagePublicId = created.body.images[0].publicId as string;
+
+    const docRes = await request(app.getHttpServer())
+      .post(`/properties/${propertyId}/verification-documents`)
+      .set(authHeader(token))
+      .attach('documents', PDF_BUFFER, {
+        filename: 'proof.pdf',
+        contentType: 'application/pdf',
+      })
+      .expect(201);
+    const docPublicId = docRes.body.verificationDocuments[0]
+      .publicId as string;
+    const docResourceType = docRes.body.verificationDocuments[0]
+      .resourceType as string;
+
+    ctx.cloudinary.deleteImage.mockClear();
+    await request(app.getHttpServer())
+      .delete(`/properties/${propertyId}`)
+      .set(authHeader(token))
+      .expect(200);
+
+    // Both the public image and the private verification document are
+    // deleted with their correct resource types.
+    expect(ctx.cloudinary.deleteImage).toHaveBeenCalledWith(
+      imagePublicId,
+      'image',
+    );
+    expect(ctx.cloudinary.deleteImage).toHaveBeenCalledWith(
+      docPublicId,
+      docResourceType,
+    );
+
+    // The listing is gone publicly but the record is preserved in MongoDB
+    // as a soft delete (deletedAt set, document and relations intact).
+    await request(app.getHttpServer())
+      .get(`/properties/${propertyId}`)
+      .expect(404);
+    const propertyModel = app.get<Model<Property>>(
+      getModelToken(Property.name),
+    );
+    const kept = await propertyModel.findById(propertyId).lean();
+    expect(kept).toBeTruthy();
+    expect(kept?.deletedAt).toBeInstanceOf(Date);
+    expect(kept?.images).toHaveLength(1);
+    expect(kept?.verificationDocuments).toHaveLength(1);
+
+    // A repeated delete does not re-run asset cleanup.
+    ctx.cloudinary.deleteImage.mockClear();
+    await request(app.getHttpServer())
+      .delete(`/properties/${propertyId}`)
+      .set(authHeader(token))
+      .expect(200);
+    expect(ctx.cloudinary.deleteImage).not.toHaveBeenCalled();
+  });
+
+  it('records failed asset deletions as pending for retry', async () => {
+    const { token } = await seedAndToken(app, 'delfail@test.dev');
+    const created = await createProperty(token, {}, true);
+    const propertyId = created.body._id as string;
+    const imagePublicId = created.body.images[0].publicId as string;
+
+    ctx.cloudinary.deleteImage.mockRejectedValueOnce(
+      new Error('cloudinary down'),
+    );
+    await request(app.getHttpServer())
+      .delete(`/properties/${propertyId}`)
+      .set(authHeader(token))
+      .expect(200);
+
+    const cleanupModel = app.get<Model<AssetCleanup>>(
+      getModelToken(AssetCleanup.name),
+    );
+    const pending = await cleanupModel
+      .findOne({ publicId: imagePublicId })
+      .lean();
+    expect(pending?.status).toBe('pending');
+    expect(pending?.attempts).toBe(1);
   });
 });
