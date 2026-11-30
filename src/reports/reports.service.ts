@@ -7,14 +7,17 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types, type UpdateQuery } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { ROLES } from '../common/constants/roles.constants.js';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto.js';
 import {
   buildQuery,
   paginationMeta,
 } from '../common/utils/query.util.js';
-import { PropertiesService } from '../properties/properties.service.js';
+import {
+  PropertiesService,
+  type ReportFence,
+} from '../properties/properties.service.js';
 import { AcceptReportDto } from './dto/accept-report.dto.js';
 import { CreateReportDto } from './dto/create-report.dto.js';
 import { RejectReportDto } from './dto/reject-report.dto.js';
@@ -37,6 +40,9 @@ const POPULATE = [
     select: 'title neighborhood price currency images propertyType status',
   },
 ];
+
+const PROCESSING_LEASE_MS = 2 * 60 * 1000;
+const HEARTBEAT_INTERVAL_MS = PROCESSING_LEASE_MS / 3;
 
 @Injectable()
 export class ReportsService {
@@ -132,19 +138,66 @@ export class ReportsService {
       );
     }
 
-    await this.applyAction(report, dto.action, user);
+    const claimed = await this.claim(id, user.id, dto.action, dto.note);
+    if (!claimed?.processingToken) {
+      throw new ConflictException(
+        'Report is currently being processed by another admin',
+      );
+    }
+    const token = claimed.processingToken;
+    const fence: ReportFence | undefined =
+      dto.action === 'NONE'
+        ? undefined
+        : {
+            reportId: String(claimed._id),
+            propertyId: String(claimed.property),
+            token,
+          };
 
-    const updated = await this.transition(id, {
-      $set: {
-        status: 'ACCEPTED',
-        action: dto.action,
-        reviewNote: dto.note,
-        reviewedBy: new Types.ObjectId(user.id),
-        reviewedAt: new Date(),
+    try {
+      await this.withClaim(id, token, fence, () =>
+        this.applyAction(claimed, dto.action, user, fence),
+      );
+    } catch (error) {
+      await this.releaseClaim(id, token, fence);
+      throw error;
+    }
+
+    const updated = await this.reportModel.findOneAndUpdate(
+      {
+        _id: id,
+        status: 'PENDING',
+        processingToken: token,
       },
-    });
+      {
+        $set: {
+          status: 'ACCEPTED',
+          action: dto.action,
+          reviewNote: dto.note,
+          reviewedBy: new Types.ObjectId(user.id),
+          reviewedAt: new Date(),
+        },
+        $unset: {
+          processingBy: 1,
+          processingToken: 1,
+          processingUntil: 1,
+          processingAction: 1,
+          processingNote: 1,
+        },
+      },
+      { new: true },
+    );
     if (!updated) {
       throw new ConflictException('Report was already reviewed');
+    }
+    if (fence) {
+      await this.propertiesService
+        .clearReportClaim(fence.propertyId, fence.reportId, token)
+        .catch((error: unknown) => {
+          this.logger.warn(
+            `Failed to clear report claim mirror on property ${fence.propertyId}: ${String(error)}`,
+          );
+        });
     }
     return this.toPopulated(updated._id);
   }
@@ -158,16 +211,40 @@ export class ReportsService {
       );
     }
 
-    const updated = await this.transition(id, {
-      $set: {
-        status: 'REJECTED',
-        reviewNote: dto.note,
-        reviewedBy: new Types.ObjectId(user.id),
-        reviewedAt: new Date(),
+    const updated = await this.reportModel.findOneAndUpdate(
+      {
+        _id: id,
+        status: 'PENDING',
+        // A pinned processingAction means an accept already claimed this
+        // report and its action may have been applied — rejecting now
+        // would leave the report and the property in contradictory states.
+        processingAction: { $exists: false },
+        $or: [
+          { processingUntil: null },
+          { processingUntil: { $lt: new Date() } },
+        ],
       },
-    });
+      {
+        $set: {
+          status: 'REJECTED',
+          reviewNote: dto.note,
+          reviewedBy: new Types.ObjectId(user.id),
+          reviewedAt: new Date(),
+        },
+        $unset: {
+          processingBy: 1,
+          processingToken: 1,
+          processingUntil: 1,
+          processingAction: 1,
+          processingNote: 1,
+        },
+      },
+      { new: true },
+    );
     if (!updated) {
-      throw new ConflictException('Report was already reviewed');
+      throw new ConflictException(
+        'Report is being processed or was already reviewed',
+      );
     }
     return this.toPopulated(updated._id);
   }
@@ -176,6 +253,7 @@ export class ReportsService {
     report: ReportDocument,
     action: ReportAction,
     user: RequestUser,
+    fence?: ReportFence,
   ) {
     if (action === 'NONE') {
       return;
@@ -183,9 +261,9 @@ export class ReportsService {
     const propertyId = String(report.property);
     try {
       if (action === 'HIDE') {
-        await this.propertiesService.hideAsAdmin(propertyId, true);
+        await this.propertiesService.hideAsAdmin(propertyId, true, fence);
       } else {
-        await this.propertiesService.remove(propertyId, user);
+        await this.propertiesService.remove(propertyId, user, fence);
       }
     } catch (error) {
       if (error instanceof NotFoundException) {
@@ -207,12 +285,146 @@ export class ReportsService {
     return report;
   }
 
-  private transition(id: string, update: UpdateQuery<Report>) {
+  private claim(
+    id: string,
+    userId: string,
+    action: ReportAction,
+    note?: string,
+  ) {
+    const now = new Date();
     return this.reportModel.findOneAndUpdate(
-      { _id: id, status: 'PENDING' },
-      update,
+      {
+        _id: id,
+        status: 'PENDING',
+        $and: [
+          {
+            $or: [
+              { processingUntil: null },
+              { processingUntil: { $lt: now } },
+            ],
+          },
+          // Immutable intent: once an action is pinned by a claim, every
+          // later claim (lease recovery included) must request the same
+          // action — a stale worker can never swap HIDE for DELETE after a
+          // side effect may already have been applied.
+          {
+            $or: [
+              { processingAction: { $exists: false } },
+              { processingAction: action },
+            ],
+          },
+        ],
+      },
+      {
+        $set: {
+          processingBy: new Types.ObjectId(userId),
+          processingToken: new Types.ObjectId(),
+          processingUntil: new Date(now.getTime() + PROCESSING_LEASE_MS),
+          processingAction: action,
+          ...(note ? { processingNote: note } : {}),
+        },
+      },
       { new: true },
     );
+  }
+
+  private renewClaim(id: string, token: Types.ObjectId) {
+    return this.reportModel.findOneAndUpdate(
+      { _id: id, status: 'PENDING', processingToken: token },
+      {
+        $set: {
+          processingUntil: new Date(Date.now() + PROCESSING_LEASE_MS),
+        },
+      },
+    );
+  }
+
+  private async holdClaim(
+    id: string,
+    token: Types.ObjectId,
+    fence?: ReportFence,
+  ): Promise<boolean> {
+    const renewed = await this.renewClaim(id, token);
+    if (!renewed) {
+      return false;
+    }
+    if (!fence) {
+      return true;
+    }
+    // Mirror the claim onto the property document itself. This is the
+    // fencing point: the property write later requires this exact token,
+    // so a worker that lost the claim cannot mutate the property even if
+    // it is already inside applyAction.
+    return this.propertiesService.syncReportClaim(
+      fence.propertyId,
+      fence.reportId,
+      token,
+      new Date(Date.now() + PROCESSING_LEASE_MS),
+    );
+  }
+
+  private async withClaim<T>(
+    id: string,
+    token: Types.ObjectId,
+    fence: ReportFence | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    // Fencing gate: prove we still own the claim on BOTH the report and
+    // the property before any side effect. A worker that paused past its
+    // lease and lost the claim fails here and never touches the property.
+    const held = await this.holdClaim(id, token, fence);
+    if (!held) {
+      throw new ConflictException('Report claim was lost');
+    }
+
+    let lost = false;
+    const heartbeat = setInterval(() => {
+      this.holdClaim(id, token, fence)
+        .then((ok) => {
+          if (!ok) {
+            lost = true;
+          }
+        })
+        .catch(() => {
+          lost = true;
+        });
+    }, HEARTBEAT_INTERVAL_MS);
+    heartbeat.unref?.();
+
+    try {
+      const result = await fn();
+      if (lost) {
+        throw new ConflictException('Report claim was lost');
+      }
+      return result;
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }
+
+  private async releaseClaim(
+    id: string,
+    token: Types.ObjectId,
+    fence?: ReportFence,
+  ) {
+    // NOTE: processingAction/processingNote are deliberately NOT cleared
+    // here — the pinned intent must survive lease recovery so a later claim
+    // cannot swap in a conflicting action after a side effect may have run.
+    await this.reportModel.updateOne(
+      { _id: id, processingToken: token },
+      {
+        $unset: { processingBy: 1, processingToken: 1, processingUntil: 1 },
+      },
+    );
+    if (fence) {
+      await this.propertiesService
+        .clearReportClaim(fence.propertyId, fence.reportId, token)
+        .catch((error: unknown) => {
+          this.logger.warn(
+            `Failed to clear report claim mirror on property ${fence.propertyId}: ${String(error)}`,
+          );
+        });
+    }
   }
 
   private async toPopulated(id: Types.ObjectId) {

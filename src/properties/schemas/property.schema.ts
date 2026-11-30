@@ -1,5 +1,5 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument, Types } from 'mongoose';
+import { HydratedDocument, Schema as MongooseSchema, Types } from 'mongoose';
 import { User } from '../../users/schemas/user.schema.js';
 
 export type PropertyDocument = HydratedDocument<Property>;
@@ -126,6 +126,11 @@ export class Property {
 
   @Prop({ type: Boolean, default: false })
   hiddenByReport: boolean;
+
+  // Fencing mirror for in-flight report reviews, keyed by report id.
+  // Internal only: excluded from query results and never written via save().
+  @Prop({ type: MongooseSchema.Types.Mixed, select: false })
+  reportClaims?: Record<string, { token: Types.ObjectId; until: Date }>;
 
   @Prop()
   deletedAt?: Date;

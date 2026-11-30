@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Types } from 'mongoose';
+import { AssetCleanupService } from '../cloudinary/asset-cleanup.service.js';
 import { CloudinaryService } from '../cloudinary/cloudinary.service.js';
 import { ROLES } from '../common/constants/roles.constants.js';
 import { Property } from './schemas/property.schema.js';
@@ -64,6 +65,10 @@ describe('OwnershipVerificationService', () => {
     deleteImage: vi.fn(),
   };
 
+  const assetCleanupService = {
+    recordPendingAssets: vi.fn(),
+  };
+
   const buildDoc = (overrides: Record<string, unknown> = {}) => ({
     _id: VALID_ID,
     owner: new Types.ObjectId(OWNER_ID),
@@ -97,6 +102,10 @@ describe('OwnershipVerificationService', () => {
         {
           provide: CloudinaryService,
           useValue: cloudinaryService,
+        },
+        {
+          provide: AssetCleanupService,
+          useValue: assetCleanupService,
         },
       ],
     }).compile();
@@ -277,6 +286,62 @@ describe('OwnershipVerificationService', () => {
       propertyModel.findById.mockResolvedValue(doc);
       cloudinaryService.uploadPrivateDocument.mockResolvedValue(uploaded);
       cloudinaryService.deleteImage.mockRejectedValue(new Error('cloudinary down'));
+
+      await expect(
+        service.submitDocuments(VALID_ID, ownerUser, [validFile]),
+      ).resolves.toBeDefined();
+      expect(doc.verificationStatus).toBe('pending');
+    });
+
+    it('records a pending cleanup asset when document deletion fails', async () => {
+      const doc = buildDoc({
+        verificationStatus: 'rejected',
+        verificationDocuments: [
+          { publicId: 'old', resourceType: 'image' },
+        ],
+      });
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadPrivateDocument.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockRejectedValue(new Error('cloudinary down'));
+      assetCleanupService.recordPendingAssets.mockResolvedValue(undefined);
+
+      await service.submitDocuments(VALID_ID, ownerUser, [validFile]);
+
+      expect(assetCleanupService.recordPendingAssets).toHaveBeenCalledWith([
+        { publicId: 'old', resourceType: 'image' },
+      ]);
+    });
+
+    it('does not record a pending asset when document deletion succeeds or returns not found', async () => {
+      const doc = buildDoc({
+        verificationStatus: 'rejected',
+        verificationDocuments: [
+          { publicId: 'old', resourceType: 'raw' },
+        ],
+      });
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadPrivateDocument.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: false });
+
+      await service.submitDocuments(VALID_ID, ownerUser, [validFile]);
+
+      expect(cloudinaryService.deleteImage).toHaveBeenCalledWith('old', 'raw');
+      expect(assetCleanupService.recordPendingAssets).not.toHaveBeenCalled();
+    });
+
+    it('does not fail submission when recording the pending asset fails', async () => {
+      const doc = buildDoc({
+        verificationStatus: 'rejected',
+        verificationDocuments: [
+          { publicId: 'old', resourceType: 'image' },
+        ],
+      });
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadPrivateDocument.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockRejectedValue(new Error('cloudinary down'));
+      assetCleanupService.recordPendingAssets.mockRejectedValue(
+        new Error('mongo down'),
+      );
 
       await expect(
         service.submitDocuments(VALID_ID, ownerUser, [validFile]),

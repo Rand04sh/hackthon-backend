@@ -222,5 +222,53 @@ describe('Account deletion preserves history (integration)', () => {
     const property = await propertyModel.findById(propertyId).lean();
     expect(property?.deletedAt).toBeInstanceOf(Date);
   });
+
+  it('collects Cloudinary assets from previously soft-deleted properties', async () => {
+    const owner = await seedAndToken(app, 'prev-owner@test.dev');
+    const adminToken = await makeAdmin(app, 'prev-admin@test.dev');
+    const deletedFirstId = await createPropertyWithImage(owner.token);
+    const activeId = await createPropertyWithImage(owner.token);
+
+    // Owner soft-deletes one listing through the normal endpoint first.
+    await request(app.getHttpServer())
+      .delete(`/properties/${deletedFirstId}`)
+      .set(authHeader(owner.token))
+      .expect(200);
+    const beforeDelete = await propertyModel.findById(deletedFirstId).lean();
+    ctx.cloudinary.deleteImage.mockClear();
+
+    await request(app.getHttpServer())
+      .delete(`/users/${String(owner.user._id)}`)
+      .set(authHeader(adminToken))
+      .expect(200);
+
+    // Assets from BOTH the already-deleted and the still-active listing
+    // are collected for Cloudinary cleanup.
+    const deletedCalls = ctx.cloudinary.deleteImage.mock.calls.map(
+      (c) => c[0] as string,
+    );
+    const allProperties = await propertyModel
+      .find({ owner: owner.user._id })
+      .lean();
+    const publicIds = allProperties.flatMap((p) =>
+      (p.images ?? []).map((i) => i.publicId),
+    );
+    expect(publicIds.length).toBeGreaterThanOrEqual(2);
+    for (const publicId of publicIds) {
+      expect(deletedCalls).toContain(publicId);
+    }
+
+    // The previously-deleted property keeps its original deletedAt.
+    const afterDelete = await propertyModel
+      .findById(deletedFirstId)
+      .lean();
+    expect(afterDelete?.deletedAt?.getTime()).toBe(
+      beforeDelete?.deletedAt?.getTime(),
+    );
+    expect(afterDelete?.deletedAt).toBeInstanceOf(Date);
+    expect((await propertyModel.findById(activeId).lean())?.deletedAt).toBeInstanceOf(
+      Date,
+    );
+  });
 });
 

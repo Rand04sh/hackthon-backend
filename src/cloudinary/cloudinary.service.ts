@@ -126,19 +126,31 @@ export class CloudinaryService implements OnModuleInit {
     resourceType = 'image',
   ): Promise<DeleteImageResult> {
     try {
-      return await new Promise<DeleteImageResult>((resolve, reject) => {
-        void this.client.uploader.destroy(
-          publicId,
-          { resource_type: resourceType },
-          (error, result) => {
-            if (error) {
-              reject(error);
-              return;
-            }
-            resolve({ deleted: result?.result === 'ok' });
-          },
-        );
-      });
+      const destroy = (type?: 'authenticated') =>
+        new Promise<DeleteImageResult>((resolve, reject) => {
+          void this.client.uploader.destroy(
+            publicId,
+            {
+              resource_type: resourceType,
+              ...(type ? { type } : {}),
+            },
+            (error, result) => {
+              if (error) {
+                reject(error);
+                return;
+              }
+              resolve({ deleted: result?.result === 'ok' });
+            },
+          );
+        });
+      // Authenticated assets are invisible to a destroy call without
+      // type='authenticated' (returns 'not found'), so retry once.
+      let result = await destroy();
+      if (!result.deleted) {
+        const retry = await destroy('authenticated');
+        result = { deleted: result.deleted || retry.deleted };
+      }
+      return result;
     } catch (error) {
       this.logger.error(
         `Cloudinary delete failed for ${publicId}: ${(error as Error).message}`,

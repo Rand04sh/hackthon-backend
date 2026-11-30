@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Types } from 'mongoose';
+import { AssetCleanupService } from '../cloudinary/asset-cleanup.service.js';
 import { CloudinaryService } from '../cloudinary/cloudinary.service.js';
 import { ROLES } from '../common/constants/roles.constants.js';
 import { UsersService } from '../users/users.service.js';
@@ -17,6 +18,7 @@ import { PropertiesService } from './properties.service.js';
 const VALID_ID = '64b64c5f2f1a2b3c4d5e6f70';
 const OWNER_ID = '64b64c5f2f1a2b3c4d5e6f71';
 const OTHER_ID = '64b64c5f2f1a2b3c4d5e6f72';
+const REPORT_ID_FOR_FENCE = '64b64c5f2f1a2b3c4d5e6f99';
 
 const createDto = {
   title: 'سكن طلابي مفروش',
@@ -33,6 +35,7 @@ describe('PropertiesService', () => {
     find: vi.fn(),
     findById: vi.fn(),
     findOneAndUpdate: vi.fn(),
+    updateOne: vi.fn(),
     countDocuments: vi.fn(),
   };
 
@@ -43,6 +46,10 @@ describe('PropertiesService', () => {
   const cloudinaryService = {
     uploadImage: vi.fn(),
     deleteImage: vi.fn(),
+  };
+
+  const assetCleanupService = {
+    recordPendingAssets: vi.fn(),
   };
 
   const queryChain = () => {
@@ -73,6 +80,10 @@ describe('PropertiesService', () => {
         {
           provide: CloudinaryService,
           useValue: cloudinaryService,
+        },
+        {
+          provide: AssetCleanupService,
+          useValue: assetCleanupService,
         },
       ],
     }).compile();
@@ -903,6 +914,112 @@ describe('PropertiesService', () => {
       );
       expect(propertyModel.findById).not.toHaveBeenCalled();
     });
+
+    it('adds fencing conditions to the delete update when a fence is given', async () => {
+      const doc = buildDoc(OWNER_ID);
+      propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({ _id: VALID_ID });
+      const fence = {
+        reportId: REPORT_ID_FOR_FENCE,
+        token: new Types.ObjectId(),
+      };
+
+      await service.remove(VALID_ID, adminUser, fence);
+
+      const [filter] = propertyModel.findOneAndUpdate.mock.calls[0];
+      expect(filter[`reportClaims.${REPORT_ID_FOR_FENCE}.token`]).toEqual(
+        fence.token,
+      );
+      expect(filter[`reportClaims.${REPORT_ID_FOR_FENCE}.until`]).toEqual({
+        $gt: expect.any(Date),
+      });
+    });
+
+    it('throws ConflictException when the fenced delete matches nothing and property is not deleted', async () => {
+      const doc = buildDoc(OWNER_ID);
+      propertyModel.findById
+        .mockResolvedValueOnce(doc)
+        .mockResolvedValue({ ...doc, deletedAt: undefined });
+      propertyModel.findOneAndUpdate.mockResolvedValue(null);
+
+      await expect(
+        service.remove(VALID_ID, adminUser, {
+          reportId: REPORT_ID_FOR_FENCE,
+          token: new Types.ObjectId(),
+        }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('treats a raced delete as idempotent even with a fence', async () => {
+      const doc = buildDoc(OWNER_ID);
+      propertyModel.findById
+        .mockResolvedValueOnce(doc)
+        .mockResolvedValue({ ...doc, deletedAt: new Date() });
+      propertyModel.findOneAndUpdate.mockResolvedValue(null);
+
+      const result = await service.remove(VALID_ID, adminUser, {
+        reportId: REPORT_ID_FOR_FENCE,
+        token: new Types.ObjectId(),
+      });
+
+      expect(result).toEqual({ deleted: true });
+    });
+  });
+
+  describe('report claim mirror', () => {
+    const REPORT_ID = REPORT_ID_FOR_FENCE;
+    const token = new Types.ObjectId();
+    const until = new Date(Date.now() + 60_000);
+
+    it('syncReportClaim only writes when the slot is free or already ours', async () => {
+      propertyModel.updateOne.mockResolvedValue({ matchedCount: 1 });
+
+      const result = await service.syncReportClaim(
+        VALID_ID,
+        REPORT_ID,
+        token,
+        until,
+      );
+
+      expect(result).toBe(true);
+      const [filter, update] = propertyModel.updateOne.mock.calls[0];
+      expect(filter.$or).toEqual([
+        { [`reportClaims.${REPORT_ID}`]: { $exists: false } },
+        { [`reportClaims.${REPORT_ID}.token`]: token },
+        { [`reportClaims.${REPORT_ID}.until`]: { $lt: expect.any(Date) } },
+      ]);
+      expect(update.$set[`reportClaims.${REPORT_ID}`]).toEqual({
+        token,
+        until,
+      });
+    });
+
+    it('syncReportClaim returns false when another token owns the slot', async () => {
+      propertyModel.updateOne.mockResolvedValue({ matchedCount: 0 });
+
+      const result = await service.syncReportClaim(
+        VALID_ID,
+        REPORT_ID,
+        token,
+        until,
+      );
+
+      expect(result).toBe(false);
+    });
+
+    it('clearReportClaim only removes the mirror when it holds our token', async () => {
+      propertyModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      await service.clearReportClaim(VALID_ID, REPORT_ID, token);
+
+      expect(propertyModel.updateOne).toHaveBeenCalledWith(
+        {
+          _id: VALID_ID,
+          [`reportClaims.${REPORT_ID}.token`]: token,
+        },
+        { $unset: { [`reportClaims.${REPORT_ID}`]: 1 } },
+      );
+    });
   });
 
   describe('confirm', () => {
@@ -1018,6 +1135,7 @@ describe('PropertiesService', () => {
 
   describe('hideAsAdmin', () => {
     const buildDoc = (status: string, extra: Record<string, unknown> = {}) => ({
+      _id: new Types.ObjectId(VALID_ID),
       owner: new Types.ObjectId(OWNER_ID),
       status,
       deletedAt: undefined as Date | undefined,
@@ -1030,22 +1148,73 @@ describe('PropertiesService', () => {
     it('hides an active property and sets hiddenByReport when requested', async () => {
       const doc = buildDoc('active');
       propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID, status: 'hidden' }),
+      });
 
       await service.hideAsAdmin(VALID_ID, true);
 
-      expect(doc.status).toBe('hidden');
-      expect(doc.hiddenByReport).toBe(true);
-      expect(doc.save).toHaveBeenCalledTimes(1);
+      expect(propertyModel.findOneAndUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          _id: expect.anything(),
+          status: 'active',
+          deletedAt: null,
+        }),
+        { $set: { status: 'hidden', hiddenByReport: true } },
+        { new: true },
+      );
+      expect(doc.save).not.toHaveBeenCalled();
     });
 
     it('hides without the flag when not requested', async () => {
       const doc = buildDoc('active');
       propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID, status: 'hidden' }),
+      });
 
       await service.hideAsAdmin(VALID_ID);
 
-      expect(doc.status).toBe('hidden');
-      expect(doc.hiddenByReport).toBe(false);
+      expect(propertyModel.findOneAndUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'active' }),
+        { $set: { status: 'hidden' } },
+        { new: true },
+      );
+    });
+
+    it('adds fencing conditions to the hide update when a fence is given', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID, status: 'hidden' }),
+      });
+      const fence = {
+        reportId: REPORT_ID_FOR_FENCE,
+        token: new Types.ObjectId(),
+      };
+
+      await service.hideAsAdmin(VALID_ID, true, fence);
+
+      const [filter] = propertyModel.findOneAndUpdate.mock.calls[0];
+      expect(filter[`reportClaims.${REPORT_ID_FOR_FENCE}.token`]).toEqual(
+        fence.token,
+      );
+      expect(filter[`reportClaims.${REPORT_ID_FOR_FENCE}.until`]).toEqual({
+        $gt: expect.any(Date),
+      });
+    });
+
+    it('throws ConflictException when the fenced hide update matches nothing', async () => {
+      const doc = buildDoc('active');
+      propertyModel.findById.mockResolvedValue(doc);
+      propertyModel.findOneAndUpdate.mockResolvedValue(null);
+
+      await expect(
+        service.hideAsAdmin(VALID_ID, true, {
+          reportId: REPORT_ID_FOR_FENCE,
+          token: new Types.ObjectId(),
+        }),
+      ).rejects.toThrow(ConflictException);
     });
 
     it('does not set the flag on an already-hidden property', async () => {
@@ -1219,6 +1388,94 @@ describe('PropertiesService', () => {
         { url: uploaded.secureUrl, publicId: uploaded.publicId },
       ]);
       expect(cloudinaryService.deleteImage).toHaveBeenCalledWith('old-id');
+    });
+
+    it('records a pending cleanup asset when old-image deletion fails on update', async () => {
+      const oldImage = { url: 'old-url', publicId: 'old-id' };
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [oldImage],
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockRejectedValue(new Error('cloudinary down'));
+      assetCleanupService.recordPendingAssets.mockResolvedValue(undefined);
+
+      const result = await service.update(VALID_ID, {} as never, ownerUser, [
+        file,
+      ]);
+
+      expect(result._id).toBe(VALID_ID);
+      expect(assetCleanupService.recordPendingAssets).toHaveBeenCalledWith([
+        { publicId: 'old-id', resourceType: 'image' },
+      ]);
+    });
+
+    it('does not record a pending asset when deletion returns not found', async () => {
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [{ url: 'u', publicId: 'pid' }],
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      // deleteImage resolves {deleted:false} for 'not found' — not a failure.
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: false });
+
+      await service.update(VALID_ID, {} as never, ownerUser, [file]);
+
+      expect(cloudinaryService.deleteImage).toHaveBeenCalledWith('pid');
+      expect(assetCleanupService.recordPendingAssets).not.toHaveBeenCalled();
+    });
+
+    it('does not record a pending asset when deletion succeeds', async () => {
+      const oldImage = { url: 'old-url', publicId: 'old-id' };
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [oldImage],
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: true });
+
+      await service.update(VALID_ID, {} as never, ownerUser, [file]);
+
+      expect(assetCleanupService.recordPendingAssets).not.toHaveBeenCalled();
+    });
+
+    it('keeps the update successful when recording the pending asset fails', async () => {
+      const oldImage = { url: 'old-url', publicId: 'old-id' };
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        images: [oldImage],
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+        deleteOne: vi.fn(),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadImage.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockRejectedValue(new Error('cloudinary down'));
+      assetCleanupService.recordPendingAssets.mockRejectedValue(
+        new Error('mongo down'),
+      );
+
+      const result = await service.update(VALID_ID, {} as never, ownerUser, [
+        file,
+      ]);
+
+      expect(result._id).toBe(VALID_ID);
     });
 
     it('keeps old images when update has no new files', async () => {

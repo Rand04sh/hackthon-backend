@@ -27,10 +27,10 @@ export class AssetCleanupService {
       await this.assetCleanupModel.updateOne(
         { publicId: asset.publicId, resourceType: asset.resourceType },
         {
+          $set: { status: 'pending' },
           $setOnInsert: {
             publicId: asset.publicId,
             resourceType: asset.resourceType,
-            status: 'pending',
             attempts: 0,
           },
         },
@@ -108,6 +108,7 @@ export class AssetCleanupService {
       {
         $inc: { attempts: 1 },
         $set: {
+          status: 'pending',
           lastAttemptAt: new Date(),
           lastError: message,
         },
