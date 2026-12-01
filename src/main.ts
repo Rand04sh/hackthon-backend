@@ -1,4 +1,4 @@
-```typescript
+
 import { ConfigService } from '@nestjs/config';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -51,4 +51,4 @@ async function bootstrap() {
 }
 
 await bootstrap();
-```
+
