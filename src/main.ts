@@ -1,4 +1,4 @@
-
+```typescript
 import { ConfigService } from '@nestjs/config';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -26,7 +26,6 @@ async function bootstrap() {
       transform: true,
     }),
   );
-  const config = app.get(ConfigService);
 
   app.use(helmet());
 
@@ -35,6 +34,7 @@ async function bootstrap() {
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
+
   app.enableCors({ origin: origins });
 
   if (config.get<string>('nodeEnv') !== 'production') {
@@ -42,8 +42,13 @@ async function bootstrap() {
   }
 
   const port = config.get<number>('port', 3000);
-  await app.listen(port);
-  new Logger('Bootstrap').log(`Application is listening on port ${port}`);
-}
-await bootstrap();
 
+  await app.listen(port);
+
+  new Logger('Bootstrap').log(
+    `Application is listening on port ${port}`,
+  );
+}
+
+await bootstrap();
+```
