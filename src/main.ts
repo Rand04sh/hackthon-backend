@@ -1,4 +1,4 @@
-```typescript name=src/main.ts
+
 import { ConfigService } from '@nestjs/config';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -46,4 +46,4 @@ async function bootstrap() {
   new Logger('Bootstrap').log(`Application is listening on port ${port}`);
 }
 await bootstrap();
-```
+
