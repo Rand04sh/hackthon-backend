@@ -87,9 +87,9 @@ describe('Account deletion preserves history (integration)', () => {
   }
 
   it('soft-deletes properties, keeps history and cleans Cloudinary assets', async () => {
-    const owner = await seedAndToken(app, 'owner@test.dev');
+    const owner = await seedAndToken(app, 'owner@test.dev', 'owner');
     const adminToken = await makeAdmin(app, 'admin@test.dev');
-    const other = await seedAndToken(app, 'other@test.dev');
+    const other = await seedAndToken(app, 'other@test.dev', 'owner');
     const propertyId = await createPropertyWithImage(owner.token);
     const otherPropertyId = await createPropertyWithImage(other.token);
     const { reviewer, crId, review, report } = await seedHistory(
@@ -150,7 +150,7 @@ describe('Account deletion preserves history (integration)', () => {
 
     // Historical records survive and stay linked.
     expect(await contactRequestModel.findById(crId).lean()).toBeTruthy();
-    expect(await reviewModel.findById(review.body._id).lean()).toBeTruthy();
+    expect(await reviewModel.findById(review.body.id).lean()).toBeTruthy();
     expect(await reportModel.findById(report.body._id).lean()).toBeTruthy();
 
     // The review record survives in the DB, but per the historical-access
@@ -187,7 +187,7 @@ describe('Account deletion preserves history (integration)', () => {
       .get(`/reviews/property/${propertyId}`)
       .expect(404);
     await request(app.getHttpServer())
-      .get(`/reviews/${review.body._id}`)
+      .get(`/reviews/${review.body.id}`)
       .expect(404);
 
     // Deleted user's old token no longer authenticates.
@@ -208,7 +208,7 @@ describe('Account deletion preserves history (integration)', () => {
   });
 
   it('still deletes the account when some Cloudinary deletions fail', async () => {
-    const owner = await seedAndToken(app, 'fail-owner@test.dev');
+    const owner = await seedAndToken(app, 'fail-owner@test.dev', 'owner');
     const adminToken = await makeAdmin(app, 'fail-admin@test.dev');
     const propertyId = await createPropertyWithImage(owner.token);
     ctx.cloudinary.deleteImage.mockRejectedValue(new Error('cloudinary down'));
@@ -225,7 +225,7 @@ describe('Account deletion preserves history (integration)', () => {
   });
 
   it('collects Cloudinary assets from previously soft-deleted properties', async () => {
-    const owner = await seedAndToken(app, 'prev-owner@test.dev');
+    const owner = await seedAndToken(app, 'prev-owner@test.dev', 'owner');
     const adminToken = await makeAdmin(app, 'prev-admin@test.dev');
     const deletedFirstId = await createPropertyWithImage(owner.token);
     const activeId = await createPropertyWithImage(owner.token);

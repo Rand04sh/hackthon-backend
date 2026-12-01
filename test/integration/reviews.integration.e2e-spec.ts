@@ -62,7 +62,7 @@ describe('Reviews & Contact Requests on deleted properties (integration)', () =>
   }
 
   it('creates and lists a review on an active property', async () => {
-    const owner = await seedAndToken(app, 'rv-owner@test.dev');
+    const owner = await seedAndToken(app, 'rv-owner@test.dev', 'owner');
     const reviewer = await seedAndToken(app, 'rv@test.dev');
     const propertyId = await createProperty(owner.token);
     const crId = await createAndConfirmContactRequest(
@@ -83,7 +83,7 @@ describe('Reviews & Contact Requests on deleted properties (integration)', () =>
   });
 
   it('rejects review creation, listing and detail on a soft-deleted property', async () => {
-    const owner = await seedAndToken(app, 'del-owner@test.dev');
+    const owner = await seedAndToken(app, 'del-owner@test.dev', 'owner');
     const reviewer = await seedAndToken(app, 'del-rev@test.dev');
     const propertyId = await createProperty(owner.token);
 
@@ -118,12 +118,12 @@ describe('Reviews & Contact Requests on deleted properties (integration)', () =>
 
     // Public review detail is hidden too.
     await request(app.getHttpServer())
-      .get(`/reviews/${review.body._id}`)
+      .get(`/reviews/${review.body.id}`)
       .expect(404);
   });
 
   it('rejects new contact requests on a soft-deleted property', async () => {
-    const owner = await seedAndToken(app, 'cr-owner@test.dev');
+    const owner = await seedAndToken(app, 'cr-owner@test.dev', 'owner');
     const requester = await seedAndToken(app, 'cr@test.dev');
     const propertyId = await createProperty(owner.token);
 
@@ -140,7 +140,7 @@ describe('Reviews & Contact Requests on deleted properties (integration)', () =>
   });
 
   it('keeps reviews of other properties unaffected', async () => {
-    const owner = await seedAndToken(app, 'mix-owner@test.dev');
+    const owner = await seedAndToken(app, 'mix-owner@test.dev', 'owner');
     const reviewer = await seedAndToken(app, 'mix@test.dev');
     const keptId = await createProperty(owner.token);
     const deletedId = await createProperty(owner.token, { title: 'gone' });

@@ -73,22 +73,28 @@ describe('Reports API (integration)', () => {
   }
 
   it('creates a report on someone else\'s property', async () => {
-    const owner = await seedAndToken(app, 'owner@test.dev');
+    const owner = await seedAndToken(app, 'owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'reporter@test.dev');
     const propertyId = await createProperty(owner.token);
 
     const res = await createReport(reporter.token, propertyId, {
       details: 'looks fake',
     });
-    expect(res.body.status).toBe('PENDING');
-    expect(res.body.reason).toBe('FAKE_LISTING');
-    expect(res.body.details).toBe('looks fake');
-    expect(res.body.property._id).toBe(propertyId);
-    expect(res.body.reporter._id).toBe(String(reporter.user._id));
+    expect(res.body.status).toBe('open');
+    // The API surfaces `reason` as the free-text details when present.
+    expect(res.body.reason).toBe('looks fake');
+    expect(res.body.propertyId).toBe(propertyId);
+    expect(res.body.propertyTitle).toBe('شقة للإيجار');
+    expect(res.body.reporterName).toBe('reporter');
+    expect(res.body.reporterEmail).toBe('reporter@test.dev');
+    // The stored document keeps the structured reason/details pair.
+    const stored = await reportModel.findById(res.body.id).lean();
+    expect(stored?.reason).toBe('FAKE_LISTING');
+    expect(stored?.details).toBe('looks fake');
   });
 
   it('rejects reporting your own property', async () => {
-    const owner = await seedAndToken(app, 'self@test.dev');
+    const owner = await seedAndToken(app, 'self@test.dev', 'owner');
     const propertyId = await createProperty(owner.token);
     await postReport(owner.token, propertyId).expect(403);
   });
@@ -102,7 +108,7 @@ describe('Reports API (integration)', () => {
   });
 
   it('rejects a duplicate pending report on the same property', async () => {
-    const owner = await seedAndToken(app, 'dup-owner@test.dev');
+    const owner = await seedAndToken(app, 'dup-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'dup@test.dev');
     const propertyId = await createProperty(owner.token);
     await createReport(reporter.token, propertyId);
@@ -110,7 +116,7 @@ describe('Reports API (integration)', () => {
   });
 
   it('rejects reporterId/status spoofing in the create body', async () => {
-    const owner = await seedAndToken(app, 'spoof-owner@test.dev');
+    const owner = await seedAndToken(app, 'spoof-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'spoof@test.dev');
     const propertyId = await createProperty(owner.token);
     await request(app.getHttpServer())
@@ -126,11 +132,11 @@ describe('Reports API (integration)', () => {
   });
 
   it('forbids non-admins from listing, viewing and reviewing reports', async () => {
-    const owner = await seedAndToken(app, 'perm-owner@test.dev');
+    const owner = await seedAndToken(app, 'perm-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'perm@test.dev');
     const propertyId = await createProperty(owner.token);
     const report = await createReport(reporter.token, propertyId);
-    const reportId = report.body._id as string;
+    const reportId = report.body.id as string;
 
     await request(app.getHttpServer())
       .get('/reports')
@@ -153,37 +159,39 @@ describe('Reports API (integration)', () => {
   });
 
   it('accepts with HIDE: hides the property and records the review', async () => {
-    const owner = await seedAndToken(app, 'hide-owner@test.dev');
+    const owner = await seedAndToken(app, 'hide-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'hide@test.dev');
     const adminToken = await makeAdmin(app, 'hide-admin@test.dev');
     const propertyId = await createProperty(owner.token);
     const report = await createReport(reporter.token, propertyId);
 
     const res = await request(app.getHttpServer())
-      .post(`/reports/${report.body._id}/accept`)
+      .post(`/reports/${report.body.id}/accept`)
       .set(authHeader(adminToken))
       .send({ action: 'HIDE', note: 'confirmed fake' })
       .expect(201);
 
-    expect(res.body.status).toBe('ACCEPTED');
-    expect(res.body.action).toBe('HIDE');
-    expect(res.body.reviewNote).toBe('confirmed fake');
-    expect(res.body.reviewedAt).toBeTruthy();
-    expect(res.body.reviewedBy).toBeTruthy();
+    expect(res.body.status).toBe('resolved');
+    const reportDoc = await reportModel.findById(report.body.id).lean();
+    expect(reportDoc?.status).toBe('ACCEPTED');
+    expect(reportDoc?.action).toBe('HIDE');
+    expect(reportDoc?.reviewNote).toBe('confirmed fake');
+    expect(reportDoc?.reviewedAt).toBeTruthy();
+    expect(reportDoc?.reviewedBy).toBeTruthy();
     const property = await getProperty(propertyId);
     expect(property?.status).toBe('hidden');
     expect(property?.hiddenByReport).toBe(true);
   });
 
   it('blocks owner confirm on a report-hidden property; admin unhide restores it', async () => {
-    const owner = await seedAndToken(app, 'block-owner@test.dev');
+    const owner = await seedAndToken(app, 'block-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'block@test.dev');
     const adminToken = await makeAdmin(app, 'block-admin@test.dev');
     const propertyId = await createProperty(owner.token);
     const report = await createReport(reporter.token, propertyId);
 
     await request(app.getHttpServer())
-      .post(`/reports/${report.body._id}/accept`)
+      .post(`/reports/${report.body.id}/accept`)
       .set(authHeader(adminToken))
       .send({ action: 'HIDE' })
       .expect(201);
@@ -214,7 +222,7 @@ describe('Reports API (integration)', () => {
   });
 
   it('does not flag listings hidden for other reasons', async () => {
-    const owner = await seedAndToken(app, 'cron-owner@test.dev');
+    const owner = await seedAndToken(app, 'cron-owner@test.dev', 'owner');
     const propertyId = await createProperty(owner.token);
     // Simulate a cron-hidden listing: hidden without the report flag.
     await propertyModel.findByIdAndUpdate(propertyId, { status: 'hidden' });
@@ -235,7 +243,7 @@ describe('Reports API (integration)', () => {
   });
 
   it('unhide rejects deleted and rented properties', async () => {
-    const owner = await seedAndToken(app, 'uh-owner@test.dev');
+    const owner = await seedAndToken(app, 'uh-owner@test.dev', 'owner');
     const adminToken = await makeAdmin(app, 'uh-admin@test.dev');
     const deletedId = await createProperty(owner.token);
     const rentedId = await createProperty(owner.token, { title: 'rented one' });
@@ -259,7 +267,7 @@ describe('Reports API (integration)', () => {
   });
 
   it('accepts with DELETE: soft-deletes the property without touching Cloudinary', async () => {
-    const owner = await seedAndToken(app, 'del-owner@test.dev');
+    const owner = await seedAndToken(app, 'del-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'del@test.dev');
     const adminToken = await makeAdmin(app, 'del-admin@test.dev');
     const propertyId = await createProperty(owner.token);
@@ -267,13 +275,14 @@ describe('Reports API (integration)', () => {
     ctx.cloudinary.deleteImage.mockClear();
 
     const res = await request(app.getHttpServer())
-      .post(`/reports/${report.body._id}/accept`)
+      .post(`/reports/${report.body.id}/accept`)
       .set(authHeader(adminToken))
       .send({ action: 'DELETE' })
       .expect(201);
 
-    expect(res.body.status).toBe('ACCEPTED');
-    expect(res.body.action).toBe('DELETE');
+    expect(res.body.status).toBe('resolved');
+    const reportDoc = await reportModel.findById(report.body.id).lean();
+    expect(reportDoc?.action).toBe('DELETE');
     const property = await getProperty(propertyId);
     expect(property?.deletedAt).toBeTruthy();
     expect(property?.hiddenByReport).toBe(false);
@@ -281,14 +290,14 @@ describe('Reports API (integration)', () => {
   });
 
   it('accepts with NONE: property stays unchanged', async () => {
-    const owner = await seedAndToken(app, 'none-owner@test.dev');
+    const owner = await seedAndToken(app, 'none-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'none@test.dev');
     const adminToken = await makeAdmin(app, 'none-admin@test.dev');
     const propertyId = await createProperty(owner.token);
     const report = await createReport(reporter.token, propertyId);
 
     await request(app.getHttpServer())
-      .post(`/reports/${report.body._id}/accept`)
+      .post(`/reports/${report.body.id}/accept`)
       .set(authHeader(adminToken))
       .send({ action: 'NONE' })
       .expect(201);
@@ -300,26 +309,28 @@ describe('Reports API (integration)', () => {
   });
 
   it('rejects a report without changing the property', async () => {
-    const owner = await seedAndToken(app, 'rej-owner@test.dev');
+    const owner = await seedAndToken(app, 'rej-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'rej@test.dev');
     const adminToken = await makeAdmin(app, 'rej-admin@test.dev');
     const propertyId = await createProperty(owner.token);
     const report = await createReport(reporter.token, propertyId);
 
     const res = await request(app.getHttpServer())
-      .post(`/reports/${report.body._id}/reject`)
+      .post(`/reports/${report.body.id}/reject`)
       .set(authHeader(adminToken))
       .send({ note: 'legitimate listing' })
       .expect(201);
 
-    expect(res.body.status).toBe('REJECTED');
-    expect(res.body.reviewNote).toBe('legitimate listing');
-    expect(res.body.reviewedBy).toBeTruthy();
+    expect(res.body.status).toBe('resolved');
+    const reportDoc = await reportModel.findById(report.body.id).lean();
+    expect(reportDoc?.status).toBe('REJECTED');
+    expect(reportDoc?.reviewNote).toBe('legitimate listing');
+    expect(reportDoc?.reviewedBy).toBeTruthy();
     expect((await getProperty(propertyId))?.status).toBe('active');
   });
 
   it('lists reports paginated for admins with filters', async () => {
-    const owner = await seedAndToken(app, 'list-owner@test.dev');
+    const owner = await seedAndToken(app, 'list-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'list@test.dev');
     const adminToken = await makeAdmin(app, 'list-admin@test.dev');
     const p1 = await createProperty(owner.token);
@@ -343,12 +354,12 @@ describe('Reports API (integration)', () => {
   });
 
   it('prevents reviewing the same report twice', async () => {
-    const owner = await seedAndToken(app, 'twice-owner@test.dev');
+    const owner = await seedAndToken(app, 'twice-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'twice@test.dev');
     const adminToken = await makeAdmin(app, 'twice-admin@test.dev');
     const propertyId = await createProperty(owner.token);
     const report = await createReport(reporter.token, propertyId);
-    const reportId = report.body._id as string;
+    const reportId = report.body.id as string;
 
     await request(app.getHttpServer())
       .post(`/reports/${reportId}/reject`)
@@ -363,7 +374,7 @@ describe('Reports API (integration)', () => {
   });
 
   it('does not change a rented property status on HIDE', async () => {
-    const owner = await seedAndToken(app, 'rent-owner@test.dev');
+    const owner = await seedAndToken(app, 'rent-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'rent@test.dev');
     const adminToken = await makeAdmin(app, 'rent-admin@test.dev');
     const propertyId = await createProperty(owner.token);
@@ -371,7 +382,7 @@ describe('Reports API (integration)', () => {
     const report = await createReport(reporter.token, propertyId);
 
     await request(app.getHttpServer())
-      .post(`/reports/${report.body._id}/accept`)
+      .post(`/reports/${report.body.id}/accept`)
       .set(authHeader(adminToken))
       .send({ action: 'HIDE' })
       .expect(201);
@@ -380,7 +391,7 @@ describe('Reports API (integration)', () => {
   });
 
   it('handles accept DELETE on an already-deleted property safely', async () => {
-    const owner = await seedAndToken(app, 'gone-owner@test.dev');
+    const owner = await seedAndToken(app, 'gone-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'gone@test.dev');
     const adminToken = await makeAdmin(app, 'gone-admin@test.dev');
     const propertyId = await createProperty(owner.token);
@@ -390,21 +401,21 @@ describe('Reports API (integration)', () => {
     });
 
     const res = await request(app.getHttpServer())
-      .post(`/reports/${report.body._id}/accept`)
+      .post(`/reports/${report.body.id}/accept`)
       .set(authHeader(adminToken))
       .send({ action: 'DELETE' })
       .expect(201);
-    expect(res.body.status).toBe('ACCEPTED');
+    expect(res.body.status).toBe('resolved');
   });
 
   it('allows a new report after the previous one was rejected', async () => {
-    const owner = await seedAndToken(app, 're-owner@test.dev');
+    const owner = await seedAndToken(app, 're-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 're@test.dev');
     const adminToken = await makeAdmin(app, 're-admin@test.dev');
     const propertyId = await createProperty(owner.token);
     const first = await createReport(reporter.token, propertyId);
     await request(app.getHttpServer())
-      .post(`/reports/${first.body._id}/reject`)
+      .post(`/reports/${first.body.id}/reject`)
       .set(authHeader(adminToken))
       .send({})
       .expect(201);
@@ -412,11 +423,11 @@ describe('Reports API (integration)', () => {
     const second = await createReport(reporter.token, propertyId, {
       reason: 'OTHER',
     });
-    expect(second.body.status).toBe('PENDING');
+    expect(second.body.status).toBe('open');
   });
 
   it('allows only one concurrent accept to claim the report', async () => {
-    const owner = await seedAndToken(app, 'race-owner@test.dev');
+    const owner = await seedAndToken(app, 'race-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'race@test.dev');
     const adminA = await makeAdmin(app, 'race-admin-a@test.dev');
     const adminB = await makeAdmin(app, 'race-admin-b@test.dev');
@@ -425,11 +436,11 @@ describe('Reports API (integration)', () => {
 
     const [resA, resB] = await Promise.all([
       request(app.getHttpServer())
-        .post(`/reports/${report.body._id}/accept`)
+        .post(`/reports/${report.body.id}/accept`)
         .set(authHeader(adminA))
         .send({ action: 'HIDE' }),
       request(app.getHttpServer())
-        .post(`/reports/${report.body._id}/accept`)
+        .post(`/reports/${report.body.id}/accept`)
         .set(authHeader(adminB))
         .send({ action: 'DELETE' }),
     ]);
@@ -440,7 +451,7 @@ describe('Reports API (integration)', () => {
     // Exactly one action ran: the property is either hidden or deleted,
     // and the report reflects the single winner with the claim released.
     const property = await getProperty(propertyId);
-    const reportDoc = await reportModel.findById(report.body._id).lean();
+    const reportDoc = await reportModel.findById(report.body.id).lean();
     expect(reportDoc?.status).toBe('ACCEPTED');
     expect(['HIDE', 'DELETE']).toContain(reportDoc?.action);
     expect(reportDoc?.processingBy).toBeUndefined();
@@ -452,14 +463,14 @@ describe('Reports API (integration)', () => {
   });
 
   it('fences a stale worker at the property write after losing the claim', async () => {
-    const owner = await seedAndToken(app, 'fence-owner@test.dev');
+    const owner = await seedAndToken(app, 'fence-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'fence@test.dev');
     const reporter2 = await seedAndToken(app, 'fence2@test.dev');
     const adminA = await seedAndToken(app, 'fence-admin-a@test.dev', 'admin');
     const adminB = await seedAndToken(app, 'fence-admin-b@test.dev', 'admin');
     const propertyId = await createProperty(owner.token);
     const report = await createReport(reporter.token, propertyId);
-    const reportId = report.body._id as string;
+    const reportId = report.body.id as string;
     const key = `reportClaims.${reportId}`;
 
     const tokenA = new Types.ObjectId();
@@ -523,7 +534,7 @@ describe('Reports API (integration)', () => {
     const report2 = await createReport(reporter2.token, propertyId, {
       reason: 'OTHER',
     });
-    const key2 = `reportClaims.${report2.body._id}`;
+    const key2 = `reportClaims.${report2.body.id}`;
     await propertyModel.updateOne(
       { _id: propertyId },
       { $set: { [key2]: { token: tokenA, until: past } } },
@@ -533,7 +544,7 @@ describe('Reports API (integration)', () => {
         propertyId,
         { id: adminB.user._id.toString(), role: 'admin' },
         {
-          reportId: report2.body._id,
+          reportId: report2.body.id,
           propertyId,
           token: tokenA,
         },
@@ -544,7 +555,7 @@ describe('Reports API (integration)', () => {
     // mirror is reclaimable), then B's fenced write succeeds.
     const synced = await propertiesService.syncReportClaim(
       propertyId,
-      report2.body._id,
+      report2.body.id,
       tokenB,
       future,
     );
@@ -553,7 +564,7 @@ describe('Reports API (integration)', () => {
       propertyId,
       { id: adminB.user._id.toString(), role: 'admin' },
       {
-        reportId: report2.body._id,
+        reportId: report2.body.id,
         propertyId,
         token: tokenB,
       },
@@ -562,12 +573,12 @@ describe('Reports API (integration)', () => {
   });
 
   it('keeps the pinned action immutable across lease recovery', async () => {
-    const owner = await seedAndToken(app, 'pin-owner@test.dev');
+    const owner = await seedAndToken(app, 'pin-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'pin@test.dev');
     const adminToken = await makeAdmin(app, 'pin-admin@test.dev');
     const propertyId = await createProperty(owner.token);
     const report = await createReport(reporter.token, propertyId);
-    const reportId = report.body._id as string;
+    const reportId = report.body.id as string;
     const past = new Date(Date.now() - 60_000);
 
     const pinReport = (action: string, extra: Record<string, unknown> = {}) =>
@@ -605,16 +616,16 @@ describe('Reports API (integration)', () => {
       .set(authHeader(adminToken))
       .send({ action: 'DELETE', note: 'second attempt' })
       .expect(201);
-    expect(res.body.status).toBe('ACCEPTED');
-    expect(res.body.action).toBe('DELETE');
+    expect(res.body.status).toBe('resolved');
     expect((await getProperty(propertyId))?.deletedAt).toBeInstanceOf(Date);
     const finalized = await reportModel.findById(reportId).lean();
+    expect(finalized?.action).toBe('DELETE');
     expect(finalized?.processingAction).toBeUndefined();
     expect(finalized?.processingToken).toBeUndefined();
   });
 
   it('pins NONE and HIDE the same way across lease recovery', async () => {
-    const owner = await seedAndToken(app, 'pin2-owner@test.dev');
+    const owner = await seedAndToken(app, 'pin2-owner@test.dev', 'owner');
     const adminToken = await makeAdmin(app, 'pin2-admin@test.dev');
     const past = new Date(Date.now() - 60_000);
 
@@ -625,7 +636,7 @@ describe('Reports API (integration)', () => {
       p1,
     );
     await reportModel.updateOne(
-      { _id: r1.body._id },
+      { _id: r1.body.id },
       {
         $set: {
           processingUntil: past,
@@ -634,13 +645,13 @@ describe('Reports API (integration)', () => {
       },
     );
     await request(app.getHttpServer())
-      .post(`/reports/${r1.body._id}/accept`)
+      .post(`/reports/${r1.body.id}/accept`)
       .set(authHeader(adminToken))
       .send({ action: 'DELETE' })
       .expect(409);
     expect((await getProperty(p1))?.deletedAt).toBeFalsy();
     await request(app.getHttpServer())
-      .post(`/reports/${r1.body._id}/accept`)
+      .post(`/reports/${r1.body.id}/accept`)
       .set(authHeader(adminToken))
       .send({ action: 'NONE' })
       .expect(201);
@@ -653,7 +664,7 @@ describe('Reports API (integration)', () => {
       p2,
     );
     await reportModel.updateOne(
-      { _id: r2.body._id },
+      { _id: r2.body.id },
       {
         $set: {
           processingUntil: past,
@@ -662,13 +673,13 @@ describe('Reports API (integration)', () => {
       },
     );
     await request(app.getHttpServer())
-      .post(`/reports/${r2.body._id}/accept`)
+      .post(`/reports/${r2.body.id}/accept`)
       .set(authHeader(adminToken))
       .send({ action: 'DELETE' })
       .expect(409);
     expect((await getProperty(p2))?.deletedAt).toBeFalsy();
     await request(app.getHttpServer())
-      .post(`/reports/${r2.body._id}/accept`)
+      .post(`/reports/${r2.body.id}/accept`)
       .set(authHeader(adminToken))
       .send({ action: 'HIDE' })
       .expect(201);
@@ -676,12 +687,12 @@ describe('Reports API (integration)', () => {
   });
 
   it('cannot reject a report once an action intent is pinned', async () => {
-    const owner = await seedAndToken(app, 'rejpin-owner@test.dev');
+    const owner = await seedAndToken(app, 'rejpin-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'rejpin@test.dev');
     const adminToken = await makeAdmin(app, 'rejpin-admin@test.dev');
     const propertyId = await createProperty(owner.token);
     const report = await createReport(reporter.token, propertyId);
-    const reportId = report.body._id as string;
+    const reportId = report.body.id as string;
     const past = new Date(Date.now() - 60_000);
 
     // Worker A pinned HIDE, possibly applied it, then stalled pre-finalize.
@@ -715,13 +726,13 @@ describe('Reports API (integration)', () => {
   });
 
   it('lets only one of accept or reject win a concurrent race', async () => {
-    const owner = await seedAndToken(app, 'race2-owner@test.dev');
+    const owner = await seedAndToken(app, 'race2-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'race2@test.dev');
     const adminA = await makeAdmin(app, 'race2-admin-a@test.dev');
     const adminB = await makeAdmin(app, 'race2-admin-b@test.dev');
     const propertyId = await createProperty(owner.token);
     const report = await createReport(reporter.token, propertyId);
-    const reportId = report.body._id as string;
+    const reportId = report.body.id as string;
 
     const results = await Promise.allSettled([
       request(app.getHttpServer())
@@ -746,12 +757,12 @@ describe('Reports API (integration)', () => {
   });
 
   it('keeps reports on soft-deleted properties readable by admins', async () => {
-    const owner = await seedAndToken(app, 'hist-rep-owner@test.dev');
+    const owner = await seedAndToken(app, 'hist-rep-owner@test.dev', 'owner');
     const reporter = await seedAndToken(app, 'hist-rep@test.dev');
     const admin = await makeAdmin(app, 'hist-rep-admin@test.dev');
     const propertyId = await createProperty(owner.token);
     const report = await createReport(reporter.token, propertyId);
-    const reportId = report.body._id as string;
+    const reportId = report.body.id as string;
 
     // Owner deletes the property directly; the report stays PENDING.
     await request(app.getHttpServer())
@@ -763,15 +774,15 @@ describe('Reports API (integration)', () => {
       .get(`/reports/${reportId}`)
       .set(authHeader(admin))
       .expect(200);
-    expect(detail.body._id).toBe(reportId);
-    expect(detail.body.status).toBe('PENDING');
+    expect(detail.body.id).toBe(reportId);
+    expect(detail.body.status).toBe('open');
 
     const list = await request(app.getHttpServer())
       .get('/reports')
       .set(authHeader(admin))
       .expect(200);
     expect(
-      list.body.data.some((r: { _id: string }) => r._id === reportId),
+      list.body.data.some((r: { id: string }) => r.id === reportId),
     ).toBe(true);
 
     // Non-admins still cannot see reports at all.

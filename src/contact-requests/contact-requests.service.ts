@@ -284,8 +284,13 @@ export class ContactRequestsService {
   }
 
   private refId(value: unknown): string {
-    if (value && typeof value === 'object' && '_id' in value) {
-      return String((value as { _id: unknown })._id);
+    if (value && typeof value === 'object') {
+      if ('_id' in value) {
+        return String((value as { _id: unknown })._id);
+      }
+      if ('id' in value) {
+        return String((value as { id: unknown }).id);
+      }
     }
     return String(value);
   }

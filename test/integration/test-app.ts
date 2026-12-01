@@ -5,6 +5,7 @@ import { JwtService } from '@nestjs/jwt';
 import type { Connection, Model } from 'mongoose';
 import request from 'supertest';
 import { vi } from 'vitest';
+import { ensureIsolatedTestMongoUri } from '../test-db-guard.js';
 import { AppModule } from '../../src/app.module.js';
 import { HttpExceptionFilter } from '../../src/common/filters/http-exception.filter.js';
 import { CloudinaryService } from '../../src/cloudinary/cloudinary.service.js';
@@ -43,13 +44,10 @@ export function createCloudinaryMock() {
 export async function createTestApp(): Promise<TestContext> {
   // Spec files run in parallel workers against the same MongoDB server.
   // Give each worker its own database so clearDatabase() in one file can
-  // never wipe data another file is using. The base URI comes from
-  // vitest.config.e2e.ts and always points at a dedicated test database.
-  const baseUri = process.env.MONGODB_URI;
-  if (baseUri) {
-    const workerId = process.env.VITEST_WORKER_ID ?? '0';
-    process.env.MONGODB_URI = `${baseUri}-${workerId}`;
-  }
+  // never wipe data another file is using. The guard also rejects any
+  // non-local or non-test URI before the app (and its Mongo connection)
+  // is created. Idempotent: the Vitest setup file already applied it.
+  ensureIsolatedTestMongoUri();
 
   const cloudinary = createCloudinaryMock();
   const moduleRef = await Test.createTestingModule({
@@ -133,7 +131,7 @@ const jwtService = new JwtService();
 export async function seedUser(
   app: INestApplication,
   email: string,
-  role: 'user' | 'admin' = 'user',
+  role: 'seeker' | 'owner' | 'admin' = 'seeker',
 ): Promise<UserDocument> {
   const userModel = app.get<Model<User>>(getModelToken(User.name));
   return userModel.create({
@@ -157,7 +155,7 @@ export async function tokenFor(user: UserDocument): Promise<string> {
 export async function seedAndToken(
   app: INestApplication,
   email: string,
-  role: 'user' | 'admin' = 'user',
+  role: 'seeker' | 'owner' | 'admin' = 'seeker',
 ): Promise<{ token: string; user: UserDocument }> {
   const user = await seedUser(app, email, role);
   return { token: await tokenFor(user), user };

@@ -58,7 +58,7 @@ describe('Properties API (integration)', () => {
   }
 
   it('creates a property owned by the JWT user', async () => {
-    const { token, user } = await seedAndToken(app, 'owner@test.dev');
+    const { token, user } = await seedAndToken(app, 'owner@test.dev', 'owner');
     const res = await createProperty(token);
     expect(res.body._id).toEqual(expect.any(String));
     expect(res.body.status).toBe('active');
@@ -70,7 +70,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('uploads images through the mocked Cloudinary service', async () => {
-    const { token } = await seedAndToken(app, 'img@test.dev');
+    const { token } = await seedAndToken(app, 'img@test.dev', 'owner');
     const res = await createProperty(token, {}, true);
     expect(res.body.images).toHaveLength(1);
     expect(res.body.images[0]).toContain('cloudinary');
@@ -78,7 +78,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('rejects owner/status spoofing in the create body', async () => {
-    const { token } = await seedAndToken(app, 'spoof@test.dev');
+    const { token } = await seedAndToken(app, 'spoof@test.dev', 'owner');
     await attachProperty(
       request(app.getHttpServer()).post('/properties').set(authHeader(token)),
       propertyFields({ owner: '64b64c5f2f1a2b3c4d5e6f99', status: 'rented' }),
@@ -86,7 +86,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('rejects the removed hasWellWater field on create and query', async () => {
-    const { token } = await seedAndToken(app, 'wellwater@test.dev');
+    const { token } = await seedAndToken(app, 'wellwater@test.dev', 'owner');
     await attachProperty(
       request(app.getHttpServer()).post('/properties').set(authHeader(token)),
       propertyFields({ hasWellWater: 'true' }),
@@ -97,7 +97,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('lists only active properties publicly', async () => {
-    const { token } = await seedAndToken(app, 'lister@test.dev');
+    const { token } = await seedAndToken(app, 'lister@test.dev', 'owner');
     const created = await createProperty(token);
     const id = created.body._id;
 
@@ -120,7 +120,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('returns a single active property and hides verification internals', async () => {
-    const { token } = await seedAndToken(app, 'viewer@test.dev');
+    const { token } = await seedAndToken(app, 'viewer@test.dev', 'owner');
     const created = await createProperty(token);
     const res = await request(app.getHttpServer())
       .get(`/properties/${created.body._id}`)
@@ -131,7 +131,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('prevents a non-owner from updating or deleting a property', async () => {
-    const { token: ownerToken } = await seedAndToken(app, 'prop-owner@test.dev');
+    const { token: ownerToken } = await seedAndToken(app, 'prop-owner@test.dev', 'owner');
     const { token: otherToken } = await seedAndToken(app, 'intruder@test.dev');
     const created = await createProperty(ownerToken);
     const id = created.body._id;
@@ -152,7 +152,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('allows the owner to update their property', async () => {
-    const { token } = await seedAndToken(app, 'editor@test.dev');
+    const { token } = await seedAndToken(app, 'editor@test.dev', 'owner');
     const created = await createProperty(token);
     const res = await attachProperty(
       request(app.getHttpServer())
@@ -168,7 +168,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('blocks status changes through the regular PATCH endpoint', async () => {
-    const { token } = await seedAndToken(app, 'statuspatch@test.dev');
+    const { token } = await seedAndToken(app, 'statuspatch@test.dev', 'owner');
     const created = await createProperty(token);
     await attachProperty(
       request(app.getHttpServer())
@@ -179,7 +179,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('applies search, filters and price range', async () => {
-    const { token } = await seedAndToken(app, 'filterer@test.dev');
+    const { token } = await seedAndToken(app, 'filterer@test.dev', 'owner');
     await createProperty(token, {
       title: 'غرفة في الزقزقانية',
       neighborhood: 'الزقزقانية',
@@ -221,7 +221,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('marks a property as rented via PATCH /:id/rent', async () => {
-    const { token } = await seedAndToken(app, 'renter@test.dev');
+    const { token } = await seedAndToken(app, 'renter@test.dev', 'owner');
     const created = await createProperty(token);
     const id = created.body._id;
 
@@ -239,7 +239,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('lets an admin mark a property as rented', async () => {
-    const { token: ownerToken } = await seedAndToken(app, 'rent-owner@test.dev');
+    const { token: ownerToken } = await seedAndToken(app, 'rent-owner@test.dev', 'owner');
     const adminToken = await makeAdmin(app, 'rent-admin@test.dev');
     const created = await createProperty(ownerToken);
     const res = await request(app.getHttpServer())
@@ -250,7 +250,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('denies rent to a non-owner non-admin user', async () => {
-    const { token: ownerToken } = await seedAndToken(app, 'rent2-owner@test.dev');
+    const { token: ownerToken } = await seedAndToken(app, 'rent2-owner@test.dev', 'owner');
     const { token: otherToken } = await seedAndToken(app, 'rent2-other@test.dev');
     const created = await createProperty(ownerToken);
     await request(app.getHttpServer())
@@ -260,7 +260,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('returns all statuses in /properties/my for the owner only', async () => {
-    const { token } = await seedAndToken(app, 'myprops@test.dev');
+    const { token } = await seedAndToken(app, 'myprops@test.dev', 'owner');
     const { token: otherToken } = await seedAndToken(app, 'myprops-other@test.dev');
     const a = await createProperty(token, { title: 'إعلان أول' });
     await createProperty(token, { title: 'إعلان ثان' });
@@ -292,7 +292,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('cleans up Cloudinary assets when the owner deletes a property', async () => {
-    const { token } = await seedAndToken(app, 'delimg@test.dev');
+    const { token } = await seedAndToken(app, 'delimg@test.dev', 'owner');
     const created = await createProperty(token, {}, true);
     const propertyId = created.body._id as string;
     const propertyModel = app.get<Model<Property>>(
@@ -356,7 +356,7 @@ describe('Properties API (integration)', () => {
   });
 
   it('records failed asset deletions as pending for retry', async () => {
-    const { token } = await seedAndToken(app, 'delfail@test.dev');
+    const { token } = await seedAndToken(app, 'delfail@test.dev', 'owner');
     const created = await createProperty(token, {}, true);
     const propertyId = created.body._id as string;
     const propertyModel = app.get<Model<Property>>(

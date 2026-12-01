@@ -58,7 +58,7 @@ describe('Verification flows (integration)', () => {
 
   describe('listing verification (7-day reconfirmation)', () => {
     it('hides active listings whose lastConfirmedAt is older than 7 days', async () => {
-      const { token } = await seedAndToken(app, 'expire@test.dev');
+      const { token } = await seedAndToken(app, 'expire@test.dev', 'owner');
       const property = await createProperty(token);
 
       const propertyModel = app.get<Model<Property>>(
@@ -81,7 +81,7 @@ describe('Verification flows (integration)', () => {
     });
 
     it('does not hide recently confirmed or rented listings', async () => {
-      const { token } = await seedAndToken(app, 'fresh@test.dev');
+      const { token } = await seedAndToken(app, 'fresh@test.dev', 'owner');
       const recent = await createProperty(token, 'حديث');
       const rented = await createProperty(token, 'مؤجر');
       await request(app.getHttpServer())
@@ -115,7 +115,7 @@ describe('Verification flows (integration)', () => {
     });
 
     it('owner confirm reactivates a hidden listing and refreshes lastConfirmedAt', async () => {
-      const { token } = await seedAndToken(app, 'confirm@test.dev');
+      const { token } = await seedAndToken(app, 'confirm@test.dev', 'owner');
       const property = await createProperty(token);
 
       const propertyModel = app.get<Model<Property>>(
@@ -144,7 +144,7 @@ describe('Verification flows (integration)', () => {
     });
 
     it('rejects confirming a rented property with 409', async () => {
-      const { token } = await seedAndToken(app, 'rentconfirm@test.dev');
+      const { token } = await seedAndToken(app, 'rentconfirm@test.dev', 'owner');
       const property = await createProperty(token);
       await request(app.getHttpServer())
         .patch(`/properties/${property._id}/rent`)
@@ -159,7 +159,7 @@ describe('Verification flows (integration)', () => {
 
   describe('ownership verification', () => {
     it('lets the owner submit documents without changing publication status', async () => {
-      const { token } = await seedAndToken(app, 'docowner@test.dev');
+      const { token } = await seedAndToken(app, 'docowner@test.dev', 'owner');
       const property = await createProperty(token);
       const res = await submitDocuments(token, property._id).expect(201);
       expect(res.body.verificationStatus).toBe('pending');
@@ -170,7 +170,7 @@ describe('Verification flows (integration)', () => {
 
     it('rejects document submission with no files and changes nothing', async () => {
       ctx.cloudinary.uploadPrivateDocument.mockClear();
-      const { token } = await seedAndToken(app, 'nodocs@test.dev');
+      const { token } = await seedAndToken(app, 'nodocs@test.dev', 'owner');
       const property = await createProperty(token);
 
       await request(app.getHttpServer())
@@ -189,6 +189,7 @@ describe('Verification flows (integration)', () => {
       const { token: ownerToken } = await seedAndToken(
         app,
         'cronhide-owner@test.dev',
+        'owner',
       );
       const adminToken = await makeAdmin(app, 'cronhide-admin@test.dev');
       const property = await createProperty(ownerToken);
@@ -231,6 +232,7 @@ describe('Verification flows (integration)', () => {
       const { token: ownerToken } = await seedAndToken(
         app,
         'docowner2@test.dev',
+        'owner',
       );
       const { token: otherToken } = await seedAndToken(
         app,
@@ -241,7 +243,7 @@ describe('Verification flows (integration)', () => {
     });
 
     it('forbids regular users from admin verification endpoints', async () => {
-      const { token } = await seedAndToken(app, 'docuser@test.dev');
+      const { token } = await seedAndToken(app, 'docuser@test.dev', 'owner');
       const property = await createProperty(token);
       await submitDocuments(token, property._id).expect(201);
 
@@ -263,6 +265,7 @@ describe('Verification flows (integration)', () => {
       const { token: ownerToken } = await seedAndToken(
         app,
         'approve-owner@test.dev',
+        'owner',
       );
       const adminToken = await makeAdmin(app, 'approve-admin@test.dev');
       const property = await createProperty(ownerToken);
@@ -294,6 +297,7 @@ describe('Verification flows (integration)', () => {
       const { token: ownerToken } = await seedAndToken(
         app,
         'reject-owner@test.dev',
+        'owner',
       );
       const adminToken = await makeAdmin(app, 'reject-admin@test.dev');
       const property = await createProperty(ownerToken);
@@ -353,6 +357,7 @@ describe('Verification flows (integration)', () => {
       const { token: ownerToken } = await seedAndToken(
         app,
         'confirmblock-owner@test.dev',
+        'owner',
       );
       const adminToken = await makeAdmin(app, 'confirmblock-admin@test.dev');
       const property = await createProperty(ownerToken);

@@ -7,6 +7,10 @@ export default defineConfig({
     globals: true,
     root: './',
     include: ['**/*.e2e-spec.ts'],
+    // Runs in every worker before any spec file: enforces the local
+    // hakathon-test* database guard and applies the per-worker DB suffix,
+    // including for root specs that bypass createTestApp().
+    setupFiles: ['./test/e2e-db.setup.ts'],
     env: {
       NODE_ENV: 'test',
       MONGODB_URI: 'mongodb://127.0.0.1:27017/hakathon-test',

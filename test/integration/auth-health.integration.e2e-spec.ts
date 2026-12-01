@@ -40,11 +40,11 @@ describe('Auth & Health (integration)', () => {
         password: 'password123',
       })
       .expect(201);
-    expect(res.body).toMatchObject({
+    expect(res.body.user).toMatchObject({
       email: 'awa@test.dev',
-      role: 'user',
+      role: 'seeker',
     });
-    expect(res.body).not.toHaveProperty('password');
+    expect(res.body.user).not.toHaveProperty('password');
   });
 
   it('rejects duplicate email registration', async () => {

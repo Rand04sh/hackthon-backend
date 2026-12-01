@@ -71,14 +71,14 @@ describe('Auth (e2e)', () => {
       _id: USER_ID,
       name: dto.name,
       email: dto.email,
-      role: 'user',
+      role: 'seeker',
     }));
     usersServiceMock.findByEmail.mockImplementation(async (email: string) =>
       email === 'awa@example.com'
         ? {
             _id: USER_ID,
             email: 'awa@example.com',
-            role: 'user',
+            role: 'seeker',
             password: hashedPassword,
           }
         : null,
@@ -88,7 +88,7 @@ describe('Auth (e2e)', () => {
         [USER_ID]: {
           _id: USER_ID,
           email: 'awa@example.com',
-          role: 'user',
+          role: 'seeker',
         },
         [ADMIN_ID]: {
           _id: ADMIN_ID,
@@ -126,8 +126,8 @@ describe('Auth (e2e)', () => {
       .send({ name: 'Awa', email: 'awa@example.com', password: 'password123' })
       .expect(201)
       .expect((res) => {
-        expect(res.body.email).toBe('awa@example.com');
-        expect(res.body).not.toHaveProperty('password');
+        expect(res.body.user.email).toBe('awa@example.com');
+        expect(res.body.user).not.toHaveProperty('password');
       });
   });
 
@@ -206,7 +206,7 @@ it('rejects registration with an empty name', () => {
     const token = await jwtService.signAsync({
       sub: USER_ID,
       email: 'awa@example.com',
-      role: 'user',
+      role: 'seeker',
     });
 
     return request(app.getHttpServer())
@@ -217,7 +217,7 @@ it('rejects registration with an empty name', () => {
         expect(res.body).toMatchObject({
           id: USER_ID,
           email: 'awa@example.com',
-          role: 'user',
+          role: 'seeker',
         });
       });
   });
@@ -230,7 +230,7 @@ it('rejects registration with an empty name', () => {
     const token = await jwtService.signAsync({
       sub: USER_ID,
       email: 'awa@example.com',
-      role: 'user',
+      role: 'seeker',
     });
 
     return request(app.getHttpServer())
@@ -243,7 +243,7 @@ it('rejects registration with an empty name', () => {
     const token = await jwtService.signAsync({
       sub: ADMIN_ID,
       email: 'boss@example.com',
-      role: 'user',
+      role: 'admin',
     });
 
     return request(app.getHttpServer())

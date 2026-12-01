@@ -48,7 +48,7 @@ describe('Contact Requests lifecycle & permissions (integration)', () => {
   }
 
   it('runs the full lifecycle and frees the dedupe key after confirm', async () => {
-    const owner = await seedAndToken(app, 'cr-life-owner@test.dev');
+    const owner = await seedAndToken(app, 'cr-life-owner@test.dev', 'owner');
     const requester = await seedAndToken(app, 'cr-life@test.dev');
     const propertyId = await createProperty(owner.token);
 
@@ -81,14 +81,14 @@ describe('Contact Requests lifecycle & permissions (integration)', () => {
   });
 
   it('rejects self contact requests', async () => {
-    const owner = await seedAndToken(app, 'cr-self@test.dev');
+    const owner = await seedAndToken(app, 'cr-self@test.dev', 'owner');
     const propertyId = await createProperty(owner.token);
 
     await createContactRequest(owner.token, propertyId).expect(403);
   });
 
   it('enforces read and transition permissions on contact requests', async () => {
-    const owner = await seedAndToken(app, 'cr-perm-owner@test.dev');
+    const owner = await seedAndToken(app, 'cr-perm-owner@test.dev', 'owner');
     const requester = await seedAndToken(app, 'cr-perm@test.dev');
     const outsider = await seedAndToken(app, 'cr-out@test.dev');
     const propertyId = await createProperty(owner.token);
@@ -137,7 +137,7 @@ describe('Contact Requests lifecycle & permissions (integration)', () => {
   });
 
   it('findMy returns only the caller\'s requests', async () => {
-    const owner = await seedAndToken(app, 'cr-my-owner@test.dev');
+    const owner = await seedAndToken(app, 'cr-my-owner@test.dev', 'owner');
     const requester = await seedAndToken(app, 'cr-my@test.dev');
     const other = await seedAndToken(app, 'cr-my-other@test.dev');
     const propertyId = await createProperty(owner.token);
@@ -162,7 +162,7 @@ describe('Contact Requests lifecycle & permissions (integration)', () => {
   });
 
   it('requester can cancel their own request and it frees the dedupe key', async () => {
-    const owner = await seedAndToken(app, 'cr-cancel-owner@test.dev');
+    const owner = await seedAndToken(app, 'cr-cancel-owner@test.dev', 'owner');
     const requester = await seedAndToken(app, 'cr-cancel@test.dev');
     const propertyId = await createProperty(owner.token);
 
@@ -177,7 +177,7 @@ describe('Contact Requests lifecycle & permissions (integration)', () => {
   });
 
   it('keeps contact request history readable after the property is soft-deleted', async () => {
-    const owner = await seedAndToken(app, 'cr-hist-owner@test.dev');
+    const owner = await seedAndToken(app, 'cr-hist-owner@test.dev', 'owner');
     const requester = await seedAndToken(app, 'cr-hist@test.dev');
     const propertyId = await createProperty(owner.token);
 
@@ -226,7 +226,7 @@ describe('Reviews gating & ownership (integration)', () => {
       request(app.getHttpServer()).post('/properties').set(authHeader(token)),
       propertyFields(),
     ).expect(201);
-    return res.body._id as string;
+    return res.body.id as string;
   }
 
   async function createContactRequest(
@@ -254,7 +254,7 @@ describe('Reviews gating & ownership (integration)', () => {
   }
 
   it('rejects a review before the contact request is confirmed', async () => {
-    const owner = await seedAndToken(app, 'rv-gate-owner@test.dev');
+    const owner = await seedAndToken(app, 'rv-gate-owner@test.dev', 'owner');
     const reviewer = await seedAndToken(app, 'rv-gate@test.dev');
     const propertyId = await createProperty(owner.token);
 
@@ -275,7 +275,7 @@ describe('Reviews gating & ownership (integration)', () => {
   });
 
   it('rejects a duplicate review on the same contact request', async () => {
-    const owner = await seedAndToken(app, 'rv-dup-owner@test.dev');
+    const owner = await seedAndToken(app, 'rv-dup-owner@test.dev', 'owner');
     const reviewer = await seedAndToken(app, 'rv-dup@test.dev');
     const propertyId = await createProperty(owner.token);
     const crId = await createContactRequest(reviewer.token, owner.token, propertyId);
@@ -285,7 +285,7 @@ describe('Reviews gating & ownership (integration)', () => {
   });
 
   it('blocks a user from reviewing their own property', async () => {
-    const owner = await seedAndToken(app, 'rv-self@test.dev');
+    const owner = await seedAndToken(app, 'rv-self@test.dev', 'owner');
     const propertyId = await createProperty(owner.token);
 
     // A confirmed contact request whose requester is also the property
@@ -306,14 +306,14 @@ describe('Reviews gating & ownership (integration)', () => {
   });
 
   it('lets only the reviewer or admin update/delete a review', async () => {
-    const owner = await seedAndToken(app, 'rv-own-owner@test.dev');
+    const owner = await seedAndToken(app, 'rv-own-owner@test.dev', 'owner');
     const reviewer = await seedAndToken(app, 'rv-own@test.dev');
     const other = await seedAndToken(app, 'rv-own-other@test.dev');
     const propertyId = await createProperty(owner.token);
     const crId = await createContactRequest(reviewer.token, owner.token, propertyId);
 
     const review = await createReview(reviewer.token, crId).expect(201);
-    const reviewId = review.body._id as string;
+    const reviewId = review.body.id as string;
 
     // Another regular user cannot modify or delete it.
     await request(app.getHttpServer())
@@ -344,7 +344,7 @@ describe('Reviews gating & ownership (integration)', () => {
   });
 
   it('findMy returns only the caller\'s reviews', async () => {
-    const owner = await seedAndToken(app, 'rv-my-owner@test.dev');
+    const owner = await seedAndToken(app, 'rv-my-owner@test.dev', 'owner');
     const reviewer = await seedAndToken(app, 'rv-my@test.dev');
     const other = await seedAndToken(app, 'rv-my-other@test.dev');
     const propertyId = await createProperty(owner.token);
@@ -371,7 +371,7 @@ describe('Reviews gating & ownership (integration)', () => {
   });
 
   it('rejects a second review on the same property via a different confirmed contact request', async () => {
-    const owner = await seedAndToken(app, 'rv-multi-owner@test.dev');
+    const owner = await seedAndToken(app, 'rv-multi-owner@test.dev', 'owner');
     const reviewer = await seedAndToken(app, 'rv-multi@test.dev');
     const propertyId = await createProperty(owner.token);
 
@@ -407,7 +407,7 @@ describe('Reviews gating & ownership (integration)', () => {
   });
 
   it('lets another user and another property be reviewed independently', async () => {
-    const owner = await seedAndToken(app, 'rv-scope-owner@test.dev');
+    const owner = await seedAndToken(app, 'rv-scope-owner@test.dev', 'owner');
     const reviewer = await seedAndToken(app, 'rv-scope@test.dev');
     const otherReviewer = await seedAndToken(app, 'rv-scope2@test.dev');
     const propertyId = await createProperty(owner.token);
@@ -436,7 +436,7 @@ describe('Reviews gating & ownership (integration)', () => {
   });
 
   it('allows only one review per user/property under concurrent creates', async () => {
-    const owner = await seedAndToken(app, 'rv-race-owner@test.dev');
+    const owner = await seedAndToken(app, 'rv-race-owner@test.dev', 'owner');
     const reviewer = await seedAndToken(app, 'rv-race@test.dev');
     const propertyId = await createProperty(owner.token);
 
@@ -550,7 +550,7 @@ describe('User isolation & role escalation (integration)', () => {
       .get(`/users/${String(user.user._id)}`)
       .set(authHeader(user.token))
       .expect(200);
-    expect(fresh.body.role).toBe('user');
+    expect(fresh.body.role).toBe('seeker');
   });
 });
 
@@ -576,11 +576,11 @@ describe('Historical records after property soft-delete (integration)', () => {
       request(app.getHttpServer()).post('/properties').set(authHeader(token)),
       propertyFields(),
     ).expect(201);
-    return res.body._id as string;
+    return res.body.id as string;
   }
 
   it('keeps contact requests readable by requester, owner and admin only', async () => {
-    const owner = await seedAndToken(app, 'hist-cr-owner@test.dev');
+    const owner = await seedAndToken(app, 'hist-cr-owner@test.dev', 'owner');
     const requester = await seedAndToken(app, 'hist-cr@test.dev');
     const outsider = await seedAndToken(app, 'hist-cr-out@test.dev');
     const admin = await seedAndToken(app, 'hist-cr-admin@test.dev', 'admin');
@@ -632,7 +632,7 @@ describe('Historical records after property soft-delete (integration)', () => {
   });
 
   it('lets only admins read reviews of a soft-deleted property', async () => {
-    const owner = await seedAndToken(app, 'hist-rv-owner@test.dev');
+    const owner = await seedAndToken(app, 'hist-rv-owner@test.dev', 'owner');
     const reviewer = await seedAndToken(app, 'hist-rv@test.dev');
     const other = await seedAndToken(app, 'hist-rv-other@test.dev');
     const admin = await seedAndToken(app, 'hist-rv-admin@test.dev', 'admin');
@@ -652,7 +652,7 @@ describe('Historical records after property soft-delete (integration)', () => {
       .set(authHeader(reviewer.token))
       .send({ contactRequestId: cr.body._id, rating: 4 })
       .expect(201);
-    const reviewId = review.body._id as string;
+    const reviewId = review.body.id as string;
 
     await request(app.getHttpServer())
       .delete(`/properties/${propertyId}`)
@@ -678,7 +678,7 @@ describe('Historical records after property soft-delete (integration)', () => {
       .get(`/reviews/${reviewId}`)
       .set(authHeader(admin.token))
       .expect(200);
-    expect(detail.body._id).toBe(reviewId);
+    expect(detail.body.id).toBe(reviewId);
     expect(detail.body.rating).toBe(4);
 
     const list = await request(app.getHttpServer())
@@ -686,12 +686,12 @@ describe('Historical records after property soft-delete (integration)', () => {
       .set(authHeader(admin.token))
       .expect(200);
     expect(list.body.data).toHaveLength(1);
-    expect(list.body.data[0]._id).toBe(reviewId);
+    expect(list.body.data[0].id).toBe(reviewId);
     expect(list.body.meta.totalReviews).toBe(1);
   });
 
   it('hides deleted-property reviews from regular users in findMy, update and delete', async () => {
-    const owner = await seedAndToken(app, 'hist-my-owner@test.dev');
+    const owner = await seedAndToken(app, 'hist-my-owner@test.dev', 'owner');
     const reviewer = await seedAndToken(app, 'hist-my@test.dev');
     const adminReviewer = await seedAndToken(
       app,
@@ -720,7 +720,7 @@ describe('Historical records after property soft-delete (integration)', () => {
         .set(authHeader(requesterToken))
         .send({ contactRequestId: cr.body._id, rating })
         .expect(201);
-      return review.body._id as string;
+      return review.body.id as string;
     };
 
     const reviewId = await confirmAndReview(reviewer.token, propertyId, 4);
@@ -754,7 +754,7 @@ describe('Historical records after property soft-delete (integration)', () => {
       .set(authHeader(adminReviewer.token))
       .expect(200);
     expect(adminMine.body.data).toHaveLength(1);
-    expect(adminMine.body.data[0]._id).toBe(adminReviewId);
+    expect(adminMine.body.data[0].id).toBe(adminReviewId);
 
     // The reviewer can no longer update or delete it — 404, not 403.
     await request(app.getHttpServer())

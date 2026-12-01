@@ -94,7 +94,7 @@ describe('ContactRequestsService', () => {
 
     beforeEach(() => {
       propertiesService.findOne.mockResolvedValue({
-        owner: { _id: OWNER_ID, name: 'Moussa' },
+        owner: { id: OWNER_ID, name: 'Moussa', phone: '' },
       });
       contactRequestModel.findOne.mockReturnValue(leanQuery(null));
       contactRequestModel.create.mockResolvedValue({ _id: REQUEST_ID });
