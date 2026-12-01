@@ -29,13 +29,19 @@ async function bootstrap() {
 
   app.use(helmet());
 
+  // CORS configuration
   const origins = config
     .get<string>('cors.origin', '')
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
 
-  app.enableCors({ origin: origins });
+  app.enableCors({
+    origin: origins,
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  });
 
   if (config.get<string>('nodeEnv') !== 'production') {
     setupSwagger(app);
@@ -51,4 +57,3 @@ async function bootstrap() {
 }
 
 await bootstrap();
-
