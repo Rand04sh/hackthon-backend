@@ -22,7 +22,7 @@ describe('UsersController', () => {
 
   const normalUser = {
     id: 'user-1',
-    role: ROLES.USER,
+    role: ROLES.SEEKER,
   };
 
   const adminUser = {

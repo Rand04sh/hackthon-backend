@@ -34,18 +34,35 @@ describe('JwtStrategy', () => {
   it('returns the user from the database, not the token claims', async () => {
     usersService.findOne.mockResolvedValue({
       _id: 'u1',
+      name: 'Awa',
       email: 'awa@example.com',
       role: 'admin',
+      status: 'active',
     });
 
     const result = await strategy.validate({ ...payload, role: 'user' });
 
     expect(result).toEqual({
       id: 'u1',
+      name: 'Awa',
       email: 'awa@example.com',
       role: 'admin',
+      status: 'active',
     });
     expect(usersService.findOne).toHaveBeenCalledWith('u1');
+  });
+
+  it('normalizes a legacy user role to seeker', async () => {
+    usersService.findOne.mockResolvedValue({
+      _id: 'u1',
+      name: 'Awa',
+      email: 'awa@example.com',
+      role: 'user',
+    });
+
+    const result = await strategy.validate(payload);
+
+    expect(result?.role).toBe('seeker');
   });
 
   it('returns null when the user no longer exists', async () => {
@@ -70,6 +87,17 @@ describe('JwtStrategy', () => {
       email: 'deleted-u1@deleted.local',
       role: 'user',
       deletedAt: new Date(),
+    });
+
+    await expect(strategy.validate(payload)).resolves.toBeNull();
+  });
+
+  it('returns null for a suspended user with a valid token', async () => {
+    usersService.findOne.mockResolvedValue({
+      _id: 'u1',
+      email: 'awa@example.com',
+      role: 'seeker',
+      status: 'suspended',
     });
 
     await expect(strategy.validate(payload)).resolves.toBeNull();

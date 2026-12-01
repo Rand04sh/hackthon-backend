@@ -36,7 +36,7 @@ describe('RolesGuard', () => {
   });
 
   it('blocks a normal user', () => {
-    const result = guard.canActivate(createContext(ROLES.USER));
+    const result = guard.canActivate(createContext(ROLES.SEEKER));
 
     expect(result).toBe(false);
   });
@@ -60,7 +60,7 @@ describe('RolesGuard', () => {
   it('allows access when no roles are required', () => {
     reflector.getAllAndOverride.mockReturnValue([]);
 
-    const result = guard.canActivate(createContext(ROLES.USER));
+    const result = guard.canActivate(createContext(ROLES.SEEKER));
 
     expect(result).toBe(true);
   });

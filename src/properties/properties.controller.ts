@@ -40,6 +40,7 @@ import { UpdatePropertyDto } from './dto/update-property.dto.js';
 import { OwnershipVerificationService } from './ownership-verification.service.js';
 import {
   HOUSING_TYPES,
+  LISTING_TYPES,
   NEIGHBORHOODS,
 } from './schemas/property.schema.js';
 import { PropertiesService } from './properties.service.js';
@@ -48,7 +49,7 @@ const propertyFormFields = {
   title: { type: 'string', example: 'Furnished student housing', maxLength: 200 },
   description: { type: 'string', example: 'Spacious room with private bathroom' },
   propertyType: { type: 'string', enum: [...HOUSING_TYPES] },
-  listingType: { type: 'string', enum: ['rent', 'sale'] },
+  listingType: { type: 'string', enum: [...LISTING_TYPES] },
   neighborhood: { type: 'string', enum: [...NEIGHBORHOODS] },
   city: { type: 'string', example: 'اللاذقية' },
   address: { type: 'string', example: 'Corniche Street' },
@@ -64,7 +65,6 @@ const propertyFormFields = {
   floor: { type: 'integer', example: 2 },
   ownerPhone: { type: 'string', example: '0999123456' },
   solarPower: { type: 'boolean', example: true },
-  waterWell: { type: 'boolean', example: false },
   furnished: { type: 'boolean', example: true },
   elevator: { type: 'boolean', example: false },
   nearUniversity: { type: 'boolean', example: true },

@@ -37,7 +37,7 @@ describe('Contact Requests lifecycle & permissions (integration)', () => {
       request(app.getHttpServer()).post('/properties').set(authHeader(token)),
       propertyFields(overrides),
     ).expect(201);
-    return res.body._id as string;
+    return (res.body.id ?? res.body._id) as string;
   }
 
   function createContactRequest(token: string, propertyId: string) {

@@ -20,10 +20,10 @@ export const PROPERTY_STATUSES = [
 ] as const;
 export type PropertyStatus = (typeof PROPERTY_STATUSES)[number];
 
-export const PROPERTY_CURRENCIES = ['SYP', 'USD'] as const;
+export const PROPERTY_CURRENCIES = ['SYP'] as const;
 export type PropertyCurrency = (typeof PROPERTY_CURRENCIES)[number];
 
-export const LISTING_TYPES = ['rent', 'sale'] as const;
+export const LISTING_TYPES = ['rent'] as const;
 export type ListingType = (typeof LISTING_TYPES)[number];
 
 export const PRICE_PERIODS = ['monthly', 'yearly', 'total'] as const;
@@ -33,7 +33,6 @@ export const PROPERTY_CITY = 'اللاذقية';
 
 export const FEATURE_KEYS = [
   'solarPower',
-  'waterWell',
   'furnished',
   'elevator',
   'nearUniversity',
@@ -83,7 +82,6 @@ export interface PropertyLocation {
 
 export interface PropertyFeatures {
   solarPower: boolean;
-  waterWell: boolean;
   furnished: boolean;
   elevator: boolean;
   nearUniversity: boolean;
@@ -140,7 +138,6 @@ export class Property {
   @Prop({
     type: {
       solarPower: { type: Boolean, default: false },
-      waterWell: { type: Boolean, default: false },
       furnished: { type: Boolean, default: false },
       elevator: { type: Boolean, default: false },
       nearUniversity: { type: Boolean, default: false },

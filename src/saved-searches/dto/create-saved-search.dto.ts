@@ -21,10 +21,10 @@ export class CreateSavedSearchDto {
   @MaxLength(200)
   query?: string;
 
-  @ApiPropertyOptional({ enum: ['rent', 'sale', 'all'], example: 'rent' })
+  @ApiPropertyOptional({ enum: ['rent', 'all'], example: 'rent' })
   @IsOptional()
   @IsString()
-  @IsIn(['rent', 'sale', 'all'])
+  @IsIn(['rent', 'all'])
   listingType?: string;
 
   @ApiPropertyOptional({

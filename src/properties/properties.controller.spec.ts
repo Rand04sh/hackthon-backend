@@ -19,6 +19,7 @@ describe('PropertiesController', () => {
     findOne: vi.fn(),
     update: vi.fn(),
     markAsRented: vi.fn(),
+    setAvailability: vi.fn(),
     confirm: vi.fn(),
     unhide: vi.fn(),
     remove: vi.fn(),
@@ -66,9 +67,15 @@ describe('PropertiesController', () => {
       const dto = { title: 'test' } as never;
       const request = { user: { id: OWNER_ID, role: 'user' } };
 
-      await controller.create(dto, [], request);
+      await controller.create(dto, { images: [], documents: [] }, request);
 
-      expect(propertiesService.create).toHaveBeenCalledWith(dto, OWNER_ID, []);
+      expect(propertiesService.create).toHaveBeenCalledWith(
+        dto,
+        OWNER_ID,
+        request.user,
+        [],
+        [],
+      );
     });
   });
 
@@ -90,7 +97,7 @@ describe('PropertiesController', () => {
 
       expect(propertiesService.findMyProperties).toHaveBeenCalledWith(
         query,
-        OWNER_ID,
+        request.user,
       );
     });
   });
@@ -109,12 +116,13 @@ describe('PropertiesController', () => {
       const dto = { title: 'test' } as never;
       const request = { user: { id: OWNER_ID, role: 'user' } };
 
-      await controller.update(VALID_ID, dto, [], request);
+      await controller.update(VALID_ID, dto, { images: [], documents: [] }, request);
 
       expect(propertiesService.update).toHaveBeenCalledWith(
         VALID_ID,
         dto,
         request.user,
+        [],
         [],
       );
     });
@@ -255,6 +263,29 @@ describe('PropertiesController', () => {
         VALID_ID,
         adminRequest.user,
         'blurry',
+      );
+    });
+  });
+
+  describe('setAvailability', () => {
+    it('is protected by JwtAuthGuard', () => {
+      const guards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        PropertiesController.prototype,
+        'setAvailability',
+      );
+      expect(guards).toContain(JwtAuthGuard);
+    });
+
+    it('passes the id, status and authenticated user to the service', async () => {
+      const request = { user: { id: OWNER_ID, role: 'user' } };
+
+      await controller.setAvailability(VALID_ID, { status: 'active' } as never, request);
+
+      expect(propertiesService.setAvailability).toHaveBeenCalledWith(
+        VALID_ID,
+        request.user,
+        'active',
       );
     });
   });

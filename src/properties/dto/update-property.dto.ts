@@ -151,12 +151,6 @@ export class UpdatePropertyDto {
   @IsBoolean()
   solarPower?: boolean;
 
-  @ApiPropertyOptional({ example: false })
-  @IsOptional()
-  @Transform(toStrictBoolean)
-  @IsBoolean()
-  waterWell?: boolean;
-
   @ApiPropertyOptional({ example: true })
   @IsOptional()
   @Transform(toStrictBoolean)

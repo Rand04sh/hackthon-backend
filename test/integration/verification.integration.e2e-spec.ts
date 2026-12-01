@@ -42,7 +42,8 @@ describe('Verification flows (integration)', () => {
       request(app.getHttpServer()).post('/properties').set(authHeader(token)),
       propertyFields({ title }),
     ).expect(201);
-    return res.body as { _id: string; status: string };
+    const body = res.body as { id?: string; _id?: string; status: string };
+    return { ...body, _id: (body.id ?? body._id) as string };
   }
 
   function submitDocuments(token: string, propertyId: string) {
@@ -108,7 +109,7 @@ describe('Verification flows (integration)', () => {
         .get('/properties/my')
         .set(authHeader(token));
       const byId = my.body.data.find(
-        (p: { _id: string }) => p._id === rented._id,
+        (p: { id: string }) => p.id === rented._id,
       );
       expect(byId.status).toBe('rented');
     });
@@ -157,11 +158,12 @@ describe('Verification flows (integration)', () => {
   });
 
   describe('ownership verification', () => {
-    it('lets the owner submit documents and moves status to pending', async () => {
+    it('lets the owner submit documents without changing publication status', async () => {
       const { token } = await seedAndToken(app, 'docowner@test.dev');
       const property = await createProperty(token);
       const res = await submitDocuments(token, property._id).expect(201);
       expect(res.body.verificationStatus).toBe('pending');
+      expect(res.body.status).toBe('active');
       expect(res.body.verificationDocuments).toHaveLength(1);
       expect(ctx.cloudinary.uploadPrivateDocument).toHaveBeenCalled();
     });
@@ -208,8 +210,13 @@ describe('Verification flows (integration)', () => {
         .expect(201);
 
       expect(rejected.body.verificationStatus).toBe('rejected');
-      expect(rejected.body.status).toBe('hidden');
-      expect(rejected.body.hiddenByVerificationRejection).toBe(false);
+      expect(rejected.body.status).toBe('rejected');
+
+      const rejectedDoc = await propertyModel
+        .findById(property._id)
+        .lean();
+      expect(rejectedDoc?.status).toBe('hidden');
+      expect(rejectedDoc?.hiddenByVerificationRejection).toBe(false);
 
       // Approving later must NOT reactivate it (hidden by cron, not rejection).
       await submitDocuments(ownerToken, property._id).expect(201);
@@ -217,7 +224,7 @@ describe('Verification flows (integration)', () => {
         .post(`/properties/verification/${property._id}/approve`)
         .set(authHeader(adminToken))
         .expect(201);
-      expect(approved.body.status).toBe('hidden');
+      expect(approved.body.status).toBe('expired');
     });
 
     it('forbids a non-owner from submitting documents', async () => {
@@ -266,7 +273,7 @@ describe('Verification flows (integration)', () => {
         .set(authHeader(adminToken))
         .expect(200);
       expect(pending.body.data).toHaveLength(1);
-      expect(pending.body.data[0]._id).toBe(property._id);
+      expect(pending.body.data[0].id).toBe(property._id);
 
       const docs = await request(app.getHttpServer())
         .get(`/properties/verification/${property._id}/documents`)
@@ -304,23 +311,42 @@ describe('Verification flows (integration)', () => {
         .send({ reason: 'مستندات غير واضحة' })
         .expect(201);
       expect(rejected.body.verificationStatus).toBe('rejected');
-      expect(rejected.body.status).toBe('hidden');
-      expect(rejected.body.hiddenByVerificationRejection).toBe(true);
+      expect(rejected.body.status).toBe('rejected');
+
+      const propertyModel = app.get<Model<Property>>(
+        getModelToken(Property.name),
+      );
+      const rejectedDoc = await propertyModel
+        .findById(property._id)
+        .lean();
+      expect(rejectedDoc?.status).toBe('hidden');
+      expect(rejectedDoc?.hiddenByVerificationRejection).toBe(true);
 
       // Hidden listing disappears from the public API.
       await request(app.getHttpServer())
         .get(`/properties/${property._id}`)
         .expect(404);
 
-      // Owner resubmits, admin approves → back to active.
+      // Resubmitting documents alone keeps the listing hidden.
       await submitDocuments(ownerToken, property._id).expect(201);
+      const resubmitted = await propertyModel
+        .findById(property._id)
+        .lean();
+      expect(resubmitted?.status).toBe('hidden');
+      expect(resubmitted?.hiddenByVerificationRejection).toBe(true);
+
+      // Owner resubmits, admin approves → back to active.
       const approved = await request(app.getHttpServer())
         .post(`/properties/verification/${property._id}/approve`)
         .set(authHeader(adminToken))
         .expect(201);
       expect(approved.body.verificationStatus).toBe('approved');
       expect(approved.body.status).toBe('active');
-      expect(approved.body.hiddenByVerificationRejection).toBe(false);
+
+      const approvedDoc = await propertyModel
+        .findById(property._id)
+        .lean();
+      expect(approvedDoc?.hiddenByVerificationRejection).toBe(false);
     });
 
     it('blocks owner confirm after verification rejection until admin approves', async () => {
@@ -366,7 +392,11 @@ describe('Verification flows (integration)', () => {
         .set(authHeader(adminToken))
         .expect(201);
       expect(approved.body.status).toBe('active');
-      expect(approved.body.hiddenByVerificationRejection).toBe(false);
+
+      const approvedDoc = await propertyModel
+        .findById(property._id)
+        .lean();
+      expect(approvedDoc?.hiddenByVerificationRejection).toBe(false);
 
       await request(app.getHttpServer())
         .get(`/properties/${property._id}`)

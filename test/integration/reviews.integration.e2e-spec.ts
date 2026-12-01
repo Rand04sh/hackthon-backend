@@ -34,7 +34,7 @@ describe('Reviews & Contact Requests on deleted properties (integration)', () =>
       request(app.getHttpServer()).post('/properties').set(authHeader(token)),
       propertyFields(overrides),
     ).expect(201);
-    return res.body._id as string;
+    return (res.body.id ?? res.body._id) as string;
   }
 
   async function createAndConfirmContactRequest(

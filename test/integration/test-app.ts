@@ -188,9 +188,12 @@ export function propertyFields(overrides: Record<string, string> = {}) {
   return {
     title: 'شقة للإيجار',
     propertyType: 'family',
+    listingType: 'rent',
     neighborhood: 'الزقزقانية',
     price: '50000',
     currency: 'SYP',
+    area: '120',
+    floor: '2',
     ...overrides,
   };
 }

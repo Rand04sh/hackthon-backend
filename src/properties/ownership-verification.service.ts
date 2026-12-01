@@ -69,14 +69,9 @@ export class OwnershipVerificationService {
     property.verificationRejectionReason = undefined;
     property.verificationReviewedBy = undefined;
     property.verificationReviewedAt = undefined;
-    // Resubmission puts the listing back under review: lift the rejection
-    // hide so it is not stuck in the rejected/expired state.
-    if (property.hiddenByVerificationRejection) {
-      property.hiddenByVerificationRejection = false;
-      if (property.status === 'hidden' || property.status === 'rejected') {
-        property.status = 'pending';
-      }
-    }
+    // Publication status and hiddenByVerificationRejection are untouched:
+    // resubmitting documents never republishes or un-hides a listing by
+    // itself — only an admin approval can lift a rejection hide.
 
     try {
       await property.save();
@@ -95,8 +90,8 @@ export class OwnershipVerificationService {
       sortableFields: ['verificationSubmittedAt', 'createdAt'],
     });
     filter.deletedAt = null;
-    // The admin queue covers both fresh ownership submissions and listings
-    // republished as 'pending' after an edit.
+    // The admin queue covers ownership submissions plus legacy listings
+    // still stored as 'pending' from before immediate publishing.
     filter.$or = [
       { verificationStatus: 'pending' },
       { status: 'pending' },
@@ -128,16 +123,8 @@ export class OwnershipVerificationService {
     if (!property || property.deletedAt) {
       throw new NotFoundException(`Property ${propertyId} not found`);
     }
-    // Admins moderate every listing; owners may inspect their own documents.
-    const ownerRef = property.owner as { _id?: unknown } | undefined;
-    const ownerId = ownerRef?._id
-      ? String(ownerRef._id)
-      : String(property.owner);
-    if (user.role !== ROLES.ADMIN && ownerId !== user.id) {
-      throw new ForbiddenException(
-        'Only the property owner or an admin can view verification documents',
-      );
-    }
+    // Verification documents are private identity proofs: admin-only.
+    this.assertAdmin(user);
     const documents = property.verificationDocuments ?? [];
     return documents.map((doc) => ({
       fileName: doc.fileName,
@@ -200,12 +187,13 @@ export class OwnershipVerificationService {
     if (verificationPending) {
       property.verificationStatus = 'rejected';
     }
-    // Hide live/pending listings; already-unavailable ones stay put but
-    // still carry the rejection flag so the frontend shows 'rejected'.
+    // Hide live/pending listings and mark the hide as verification-caused.
+    // Listings hidden or paused for other reasons (cron, report, rented,
+    // unavailable) keep their status and their existing flag untouched.
     if (property.status === 'active' || property.status === 'pending') {
       property.status = 'hidden';
+      property.hiddenByVerificationRejection = true;
     }
-    property.hiddenByVerificationRejection = true;
     await property.save();
     return toApiProperty(property.toObject());
   }

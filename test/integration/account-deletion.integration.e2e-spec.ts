@@ -57,7 +57,7 @@ describe('Account deletion preserves history (integration)', () => {
         contentType: 'image/jpeg',
       })
       .expect(201);
-    return res.body._id as string;
+    return (res.body.id ?? res.body._id) as string;
   }
 
   async function seedHistory(ownerToken: string, propertyId: string) {

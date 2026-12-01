@@ -19,9 +19,9 @@ const ADMIN_ID = '64b64c5f2f1a2b3c4d5e6f72';
 const OTHER_ID = '64b64c5f2f1a2b3c4d5e6f73';
 const VALID_ID = '64b64c5f2f1a2b3c4d5e6f70';
 
-const ownerUser = { id: OWNER_ID, role: ROLES.USER };
+const ownerUser = { id: OWNER_ID, role: ROLES.OWNER };
 const adminUser = { id: ADMIN_ID, role: ROLES.ADMIN };
-const otherUser = { id: OTHER_ID, role: ROLES.USER };
+const otherUser = { id: OTHER_ID, role: ROLES.SEEKER };
 
 // PNG magic bytes
 const pngBuffer = Buffer.from([
@@ -352,6 +352,39 @@ describe('OwnershipVerificationService', () => {
       ).resolves.toBeDefined();
       expect(doc.verificationStatus).toBe('pending');
     });
+
+    it('keeps publication status and rejection hide untouched on resubmission', async () => {
+      const doc = buildDoc({
+        status: 'hidden',
+        hiddenByVerificationRejection: true,
+        verificationStatus: 'rejected',
+        verificationDocuments: [
+          { publicId: 'old', resourceType: 'image' },
+        ],
+      });
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadPrivateDocument.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: true });
+
+      await service.submitDocuments(VALID_ID, ownerUser, [validFile]);
+
+      expect(doc.verificationStatus).toBe('pending');
+      expect(doc.status).toBe('hidden');
+      expect(doc.hiddenByVerificationRejection).toBe(true);
+      expect(doc.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not change an active listing status on first submission', async () => {
+      const doc = buildDoc({ status: 'active' });
+      propertyModel.findById.mockResolvedValue(doc);
+      cloudinaryService.uploadPrivateDocument.mockResolvedValue(uploaded);
+      cloudinaryService.deleteImage.mockResolvedValue({ deleted: true });
+
+      await service.submitDocuments(VALID_ID, ownerUser, [validFile]);
+
+      expect(doc.status).toBe('active');
+      expect(doc.verificationStatus).toBe('pending');
+    });
   });
 
   describe('listPending', () => {
@@ -374,8 +407,11 @@ describe('OwnershipVerificationService', () => {
 
       expect(propertyModel.find).toHaveBeenCalledWith(
         expect.objectContaining({
-          verificationStatus: 'pending',
           deletedAt: null,
+          $or: [
+            { verificationStatus: 'pending' },
+            { status: 'pending' },
+          ],
         }),
       );
       expect(chain.populate).toHaveBeenCalledWith('owner', 'name');
@@ -385,7 +421,16 @@ describe('OwnershipVerificationService', () => {
   });
 
   describe('getDocumentUrls', () => {
-    it('forbids non-admin users', async () => {
+    it('forbids the owner and any non-admin', async () => {
+      propertyModel.findById.mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          _id: VALID_ID,
+          verificationDocuments: [
+            { publicId: 'doc', resourceType: 'raw' },
+          ],
+        }),
+      });
+
       await expect(
         service.getDocumentUrls(VALID_ID, ownerUser),
       ).rejects.toThrow(ForbiddenException);

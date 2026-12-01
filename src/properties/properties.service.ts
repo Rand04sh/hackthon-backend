@@ -130,7 +130,9 @@ export class PropertiesService {
     data.city = PROPERTY_CITY;
     data.owner = new Types.ObjectId(ownerId);
     data.images = images;
-    data.status = 'pending';
+    // Listings publish immediately; ownership verification is a separate
+    // track and never gates publication.
+    data.status = 'active';
     if (location) {
       data.location = location;
     }
@@ -460,12 +462,6 @@ export class PropertiesService {
       );
     }
 
-    // Content edits send the listing back to 'pending' for review — unless
-    // the owner deliberately paused it ('unavailable').
-    if (property.status !== 'unavailable') {
-      property.status = 'pending';
-    }
-
     let newImages: PropertyImage[] | null = null;
     let previousImages: PropertyImage[] = [];
     if (files.length > 0) {
@@ -494,9 +490,8 @@ export class PropertiesService {
       property.verificationRejectionReason = undefined;
       property.verificationReviewedBy = undefined;
       property.verificationReviewedAt = undefined;
-      if (property.hiddenByVerificationRejection) {
-        property.hiddenByVerificationRejection = false;
-      }
+      // hiddenByVerificationRejection is intentionally preserved: only an
+      // admin approval may lift a rejection hide.
     }
 
     try {
@@ -522,8 +517,9 @@ export class PropertiesService {
   /**
    * Owner publish/pause toggle used by the owner dashboard.
    *  - 'unavailable' pauses the listing immediately.
-   *  - 'active' resubmits it as 'pending' (it goes through review again),
-   *    matching the frontend's "unavailable → resubmits as pending" flow.
+   *  - 'active' republishes it immediately — publication never waits for
+   *    admin review. A listing hidden by a verification rejection, a
+   *    report decision, or marked as rented cannot be republished here.
    */
   async setAvailability(
     id: string,
@@ -542,14 +538,24 @@ export class PropertiesService {
       return toApiProperty(property.toObject());
     }
 
-    // Resuming publication always goes back through review.
-    if (property.verificationStatus === 'rejected') {
+    if (
+      property.verificationStatus === 'rejected' ||
+      property.hiddenByVerificationRejection
+    ) {
       throw new ConflictException(
-        'Ownership verification was rejected; resubmit documents first',
+        'Ownership verification was rejected; resubmit documents and wait for review',
       );
     }
-    if (property.status !== 'pending' && property.status !== 'active') {
-      property.status = 'pending';
+    if (property.hiddenByReport) {
+      throw new ConflictException(
+        'Property is hidden by an admin report decision',
+      );
+    }
+    if (property.status === 'rented') {
+      throw new ConflictException('Rented properties cannot be republished');
+    }
+    if (property.status !== 'active') {
+      property.status = 'active';
       await property.save();
     }
     return toApiProperty(property.toObject());
@@ -571,6 +577,11 @@ export class PropertiesService {
     if (property.hiddenByVerificationRejection) {
       throw new ConflictException(
         'Property ownership verification was rejected; it cannot be confirmed',
+      );
+    }
+    if (property.verificationStatus === 'rejected') {
+      throw new ConflictException(
+        'Ownership verification was rejected; resubmit documents and wait for review',
       );
     }
     property.lastConfirmedAt = new Date();

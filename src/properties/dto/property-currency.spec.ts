@@ -10,6 +10,7 @@ import {
 const validCreatePayload = {
   title: 'سكن طلابي مفروش',
   propertyType: 'student',
+  listingType: 'rent',
   neighborhood: 'الزقزقانية',
   price: 75000,
 };

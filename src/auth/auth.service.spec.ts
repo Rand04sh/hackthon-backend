@@ -31,8 +31,14 @@ describe('AuthService', () => {
   });
 
   describe('register', () => {
-    it('delegates user creation to UsersService', async () => {
-      const created = { _id: 'u1', email: 'awa@example.com' };
+    it('delegates user creation to UsersService and returns token + user', async () => {
+      const created = {
+        _id: 'u1',
+        name: 'Awa',
+        email: 'awa@example.com',
+        role: 'seeker',
+        status: 'active',
+      };
       usersService.create.mockResolvedValue(created);
 
       const result = await service.register({
@@ -46,28 +52,66 @@ describe('AuthService', () => {
         email: 'awa@example.com',
         password: 'password123',
       });
-      expect(result).toBe(created);
+      expect(result.accessToken).toBe('signed-token');
+      expect(result.user).toEqual({
+        id: 'u1',
+        name: 'Awa',
+        email: 'awa@example.com',
+        role: 'seeker',
+        status: 'active',
+      });
+      expect(jwtService.signAsync).toHaveBeenCalledWith({
+        sub: 'u1',
+        email: 'awa@example.com',
+        role: 'seeker',
+      });
+    });
+
+    it('normalizes a legacy user role to seeker in the response', async () => {
+      usersService.create.mockResolvedValue({
+        _id: 'u1',
+        name: 'Awa',
+        email: 'awa@example.com',
+        role: 'user',
+      });
+
+      const result = await service.register({
+        name: 'Awa',
+        email: 'awa@example.com',
+        password: 'password123',
+      });
+
+      expect(result.user.role).toBe('seeker');
     });
   });
 
   describe('login', () => {
     const loginDto = { email: 'awa@example.com', password: 'password123' };
 
-    it('returns an access token for valid credentials', async () => {
+    it('returns an access token and user for valid credentials', async () => {
       usersService.findByEmail.mockResolvedValue({
         _id: 'u1',
+        name: 'Awa',
         email: 'awa@example.com',
-        role: 'user',
+        role: 'seeker',
+        status: 'active',
         password: hashedPassword,
       });
 
       const result = await service.login(loginDto);
 
-      expect(result).toEqual({ accessToken: 'signed-token' });
+      expect(result.accessToken).toBe('signed-token');
+      expect(result.user).toEqual({
+        id: 'u1',
+        name: 'Awa',
+        email: 'awa@example.com',
+        role: 'seeker',
+        status: 'active',
+      });
       expect(jwtService.signAsync).toHaveBeenCalledWith({
         sub: 'u1',
         email: 'awa@example.com',
-        role: 'user',
+        role: 'seeker',
       });
     });
 
@@ -83,14 +127,45 @@ describe('AuthService', () => {
     it('rejects a wrong password', async () => {
       usersService.findByEmail.mockResolvedValue({
         _id: 'u1',
+        name: 'Awa',
         email: 'awa@example.com',
-        role: 'user',
+        role: 'seeker',
         password: hashedPassword,
       });
 
       await expect(
         service.login({ ...loginDto, password: 'wrong-password' }),
       ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(jwtService.signAsync).not.toHaveBeenCalled();
+    });
+
+    it('rejects a soft-deleted account', async () => {
+      usersService.findByEmail.mockResolvedValue({
+        _id: 'u1',
+        email: 'awa@example.com',
+        role: 'seeker',
+        password: hashedPassword,
+        deletedAt: new Date(),
+      });
+
+      await expect(service.login(loginDto)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+      expect(jwtService.signAsync).not.toHaveBeenCalled();
+    });
+
+    it('rejects a suspended account', async () => {
+      usersService.findByEmail.mockResolvedValue({
+        _id: 'u1',
+        email: 'awa@example.com',
+        role: 'seeker',
+        status: 'suspended',
+        password: hashedPassword,
+      });
+
+      await expect(service.login(loginDto)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
       expect(jwtService.signAsync).not.toHaveBeenCalled();
     });
   });

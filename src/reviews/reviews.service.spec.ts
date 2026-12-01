@@ -10,6 +10,7 @@ import {
 import { Types } from 'mongoose';
 import { ContactRequestsService } from '../contact-requests/contact-requests.service.js';
 import { PropertiesService } from '../properties/properties.service.js';
+import { UsersService } from '../users/users.service.js';
 import { Review } from './schemas/review.schema.js';
 import { ReviewsService } from './reviews.service.js';
 
@@ -22,11 +23,25 @@ const REVIEW_ID = '64b64c5f2f1a2b3c4d5e6f74';
 
 const populatedReview = {
   _id: REVIEW_ID,
-  user: { _id: USER_ID, name: 'Awa' },
+  user: { _id: USER_ID, name: 'Awa', email: 'awa@example.com' },
   property: { _id: PROPERTY_ID, title: 'Studio' },
   contactRequest: CONTACT_REQUEST_ID,
+  targetType: 'property',
+  targetId: PROPERTY_ID,
   rating: 5,
   comment: 'Great place',
+};
+
+// ReviewsService serializes every review into this frontend shape.
+const expectedFrontendReview = {
+  id: REVIEW_ID,
+  targetType: 'property',
+  targetId: PROPERTY_ID,
+  authorName: 'Awa',
+  authorEmail: 'awa@example.com',
+  rating: 5,
+  comment: 'Great place',
+  createdAt: undefined,
 };
 
 const confirmedContactRequest = {
@@ -78,6 +93,10 @@ describe('ReviewsService', () => {
     findExisting: vi.fn(),
   };
 
+  const usersService = {
+    findOne: vi.fn(),
+  };
+
   beforeEach(async () => {
     vi.clearAllMocks();
     // Default: property exists — tests for deleted/missing properties
@@ -95,6 +114,7 @@ describe('ReviewsService', () => {
           useValue: contactRequestsService,
         },
         { provide: PropertiesService, useValue: propertiesService },
+        { provide: UsersService, useValue: usersService },
       ],
     }).compile();
 
@@ -138,7 +158,7 @@ describe('ReviewsService', () => {
           comment: 'Great place',
         }),
       );
-      expect(result).toEqual(populatedReview);
+      expect(result).toEqual(expectedFrontendReview);
     });
 
     it('propagates rejection when the contact request is not CONFIRMED', async () => {
@@ -256,6 +276,99 @@ describe('ReviewsService', () => {
     });
   });
 
+  describe('direct reviews (targetType/targetId)', () => {
+    const dto = {
+      targetType: 'property' as const,
+      targetId: PROPERTY_ID,
+      rating: 4,
+      comment: 'Decent',
+    };
+
+    beforeEach(() => {
+      propertiesService.findExisting.mockResolvedValue({
+        owner: new Types.ObjectId(OWNER_ID),
+      });
+      reviewModel.findOne.mockReturnValue({
+        lean: vi.fn().mockResolvedValue(null),
+      });
+      reviewModel.create.mockResolvedValue({ _id: REVIEW_ID });
+      reviewModel.findById.mockReturnValue(populatedQuery(populatedReview));
+    });
+
+    it('creates a property review without a contact request', async () => {
+      const result = await service.create(dto, USER_ID);
+
+      expect(reviewModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          user: new Types.ObjectId(USER_ID),
+          targetType: 'property',
+          targetId: PROPERTY_ID,
+          rating: 4,
+        }),
+      );
+      expect(result).toEqual(expectedFrontendReview);
+    });
+
+    it('upserts an existing review for the same author and target', async () => {
+      const existing = mockReview();
+      reviewModel.findOne.mockReturnValue(existing);
+
+      await service.create({ ...dto, rating: 1, comment: 'Changed' }, USER_ID);
+
+      expect(existing.rating).toBe(1);
+      expect(existing.comment).toBe('Changed');
+      expect(existing.save).toHaveBeenCalled();
+      expect(reviewModel.create).not.toHaveBeenCalled();
+    });
+
+    it('forbids reviewing your own property', async () => {
+      propertiesService.findExisting.mockResolvedValue({
+        owner: new Types.ObjectId(USER_ID),
+      });
+
+      await expect(service.create(dto, USER_ID)).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(reviewModel.create).not.toHaveBeenCalled();
+    });
+
+    it('reviews an owner target via UsersService and forbids self-review', async () => {
+      usersService.findOne.mockResolvedValue({ _id: OWNER_ID });
+
+      await service.create(
+        { targetType: 'owner', targetId: OWNER_ID, rating: 5 },
+        USER_ID,
+      );
+
+      expect(usersService.findOne).toHaveBeenCalledWith(OWNER_ID);
+      expect(reviewModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({ targetType: 'owner', targetId: OWNER_ID }),
+      );
+
+      await expect(
+        service.create(
+          { targetType: 'owner', targetId: USER_ID, rating: 5 },
+          USER_ID,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('rejects an unknown target type', async () => {
+      await expect(
+        service.create(
+          { targetType: 'agent', targetId: PROPERTY_ID, rating: 5 } as never,
+          USER_ID,
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('requires targetType and targetId when no contactRequestId is given', async () => {
+      await expect(
+        service.create({ rating: 5, comment: 'x' } as never, USER_ID),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
   describe('findByProperty', () => {
     const query = { page: 1, limit: 10, sortOrder: 'desc' as const };
 
@@ -276,7 +389,10 @@ describe('ReviewsService', () => {
       const result = await service.findByProperty(PROPERTY_ID, query);
 
       expect(reviewModel.find).toHaveBeenCalledWith(
-        expect.objectContaining({ property: expect.any(Types.ObjectId) }),
+        expect.objectContaining({
+          targetType: 'property',
+          targetId: PROPERTY_ID,
+        }),
       );
       expect(result.data).toHaveLength(1);
       expect(result.meta.avgRating).toBe(4.5);
@@ -415,7 +531,7 @@ describe('ReviewsService', () => {
         toObject: () => populatedReview,
       });
       await expect(service.findOne(REVIEW_ID)).resolves.toEqual(
-        populatedReview,
+        expectedFrontendReview,
       );
     });
 
@@ -451,7 +567,7 @@ describe('ReviewsService', () => {
 
       await expect(
         service.findOne(REVIEW_ID, { role: 'admin' }),
-      ).resolves.toEqual(populatedReview);
+      ).resolves.toEqual(expectedFrontendReview);
     });
 
     it('still hides deleted-property reviews from regular users', async () => {

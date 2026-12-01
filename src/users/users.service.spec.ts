@@ -5,6 +5,7 @@ import { Types } from 'mongoose';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -95,7 +96,7 @@ describe('UsersService', () => {
       expect(result.email).toBe('awa@example.com');
     });
 
-    it('strips a smuggled role field so registration cannot create an admin', async () => {
+    it('forces role seeker on registration so a smuggled role cannot elevate', async () => {
       userModel.create.mockResolvedValue({
         toObject: () => ({ _id: VALID_ID, name: 'Awa', email: 'a@b.co' }),
       });
@@ -111,7 +112,29 @@ describe('UsersService', () => {
         string,
         unknown
       >;
-      expect(created).not.toHaveProperty('role');
+      // Self-service registration always starts as seeker — even an
+      // explicit 'owner' choice is ignored; owner access goes through
+      // become-owner and admin stays CLI-only.
+      expect(created.role).toBe('seeker');
+    });
+
+    it('ignores an explicit owner role during registration', async () => {
+      userModel.create.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID, name: 'Awa', email: 'a@b.co' }),
+      });
+
+      await service.create({
+        name: 'Awa',
+        email: 'a@b.co',
+        password: 'password123',
+        role: 'owner',
+      });
+
+      const created = userModel.create.mock.calls[0][0] as Record<
+        string,
+        unknown
+      >;
+      expect(created.role).toBe('seeker');
     });
 
     it('throws ConflictException on duplicate email', async () => {
@@ -385,6 +408,104 @@ describe('UsersService', () => {
 
         expect(user.set).toHaveBeenCalledWith('name', 'Awa New');
       });
+    });
+  });
+
+  describe('becomeOwner', () => {
+    const buildUser = (overrides: Record<string, unknown> = {}) => ({
+      _id: VALID_ID,
+      name: 'Awa',
+      email: 'awa@example.com',
+      role: 'seeker',
+      status: 'active',
+      deletedAt: undefined as Date | undefined,
+      save: vi.fn().mockResolvedValue(undefined),
+      ...overrides,
+    });
+
+    it('upgrades a seeker to owner', async () => {
+      const user = buildUser();
+      userModel.findById.mockResolvedValue(user);
+
+      const result = await service.becomeOwner(VALID_ID);
+
+      expect(user.role).toBe('owner');
+      expect(user.save).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({
+        id: VALID_ID,
+        name: 'Awa',
+        email: 'awa@example.com',
+        role: 'owner',
+        status: 'active',
+      });
+    });
+
+    it('is idempotent for an existing owner', async () => {
+      const user = buildUser({ role: 'owner' });
+      userModel.findById.mockResolvedValue(user);
+
+      const result = await service.becomeOwner(VALID_ID);
+
+      expect(user.save).not.toHaveBeenCalled();
+      expect(result.role).toBe('owner');
+    });
+
+    it('rejects admin accounts', async () => {
+      userModel.findById.mockResolvedValue(buildUser({ role: 'admin' }));
+
+      await expect(service.becomeOwner(VALID_ID)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    it('rejects a suspended account', async () => {
+      userModel.findById.mockResolvedValue(
+        buildUser({ status: 'suspended' }),
+      );
+
+      await expect(service.becomeOwner(VALID_ID)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+    });
+
+    it('throws NotFoundException for a missing or deleted user', async () => {
+      userModel.findById.mockResolvedValue(null);
+      await expect(service.becomeOwner(VALID_ID)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+
+      userModel.findById.mockResolvedValue(
+        buildUser({ deletedAt: new Date() }),
+      );
+      await expect(service.becomeOwner(VALID_ID)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+  });
+
+  describe('updateStatus', () => {
+    it('suspends and reactivates a user, normalizing legacy roles', async () => {
+      const user = {
+        role: 'user',
+        status: 'active',
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: () => ({ _id: VALID_ID, role: 'user' }),
+      };
+      userModel.findById.mockResolvedValue(user);
+
+      await service.updateStatus(VALID_ID, 'suspended');
+
+      expect(user.status).toBe('suspended');
+      expect(user.role).toBe('seeker');
+      expect(user.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('throws NotFoundException for a missing user', async () => {
+      userModel.findById.mockResolvedValue(null);
+
+      await expect(
+        service.updateStatus(VALID_ID, 'suspended'),
+      ).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 

@@ -15,7 +15,7 @@ export class SavedSearch {
   @Prop({ maxlength: 200 })
   query?: string;
 
-  @Prop({ enum: ['rent', 'sale', 'all'] })
+  @Prop({ enum: ['rent', 'all'] })
   listingType?: string;
 
   @Prop({ enum: ['student', 'family', 'all'] })

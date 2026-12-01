@@ -51,7 +51,10 @@ describe('Properties API (integration)', () => {
         contentType: 'image/jpeg',
       });
     }
-    return req.expect(201);
+    const res = await req.expect(201);
+    // The API serializes `_id` as `id`; expose `_id` for test convenience.
+    (res.body as { _id?: string })._id = res.body.id;
+    return res;
   }
 
   it('creates a property owned by the JWT user', async () => {
@@ -60,16 +63,17 @@ describe('Properties API (integration)', () => {
     expect(res.body._id).toEqual(expect.any(String));
     expect(res.body.status).toBe('active');
     expect(res.body.verificationStatus).toBe('unsubmitted');
-    expect(String(res.body.owner)).toBe(String(user._id));
+    expect(res.body.owner.id).toBe(String(user._id));
     expect(res.body.images).toEqual([]);
+    expect(res.body.area).toBe(120);
+    expect(res.body.floor).toBe(2);
   });
 
   it('uploads images through the mocked Cloudinary service', async () => {
     const { token } = await seedAndToken(app, 'img@test.dev');
     const res = await createProperty(token, {}, true);
     expect(res.body.images).toHaveLength(1);
-    expect(res.body.images[0].url).toContain('cloudinary');
-    expect(res.body.images[0].publicId).toBeTruthy();
+    expect(res.body.images[0]).toContain('cloudinary');
     expect(ctx.cloudinary.uploadImage).toHaveBeenCalledTimes(1);
   });
 
@@ -121,7 +125,7 @@ describe('Properties API (integration)', () => {
     const res = await request(app.getHttpServer())
       .get(`/properties/${created.body._id}`)
       .expect(200);
-    expect(res.body._id).toBe(created.body._id);
+    expect(res.body.id).toBe(created.body._id);
     expect(res.body).not.toHaveProperty('verificationDocuments');
     expect(res.body).not.toHaveProperty('verificationRejectionReason');
   });
@@ -154,10 +158,12 @@ describe('Properties API (integration)', () => {
       request(app.getHttpServer())
         .patch(`/properties/${created.body._id}`)
         .set(authHeader(token)),
-      { title: 'عنوان جديد', price: '60000' },
+      { title: 'عنوان جديد', price: '60000', area: '95', floor: '-1' },
     ).expect(200);
     expect(res.body.title).toBe('عنوان جديد');
     expect(res.body.price).toBe(60000);
+    expect(res.body.area).toBe(95);
+    expect(res.body.floor).toBe(-1);
     expect(res.body.status).toBe('active');
   });
 
@@ -223,7 +229,7 @@ describe('Properties API (integration)', () => {
       .patch(`/properties/${id}/rent`)
       .set(authHeader(token))
       .expect(200);
-    expect(res.body.status).toBe('rented');
+    expect(res.body.status).toBe('unavailable');
     expect(res.body.title).toBe('شقة للإيجار');
 
     await request(app.getHttpServer())
@@ -240,7 +246,7 @@ describe('Properties API (integration)', () => {
       .patch(`/properties/${created.body._id}/rent`)
       .set(authHeader(adminToken))
       .expect(200);
-    expect(res.body.status).toBe('rented');
+    expect(res.body.status).toBe('unavailable');
   });
 
   it('denies rent to a non-owner non-admin user', async () => {
@@ -268,7 +274,7 @@ describe('Properties API (integration)', () => {
       .set(authHeader(token))
       .expect(200);
     expect(mine.body.data).toHaveLength(2);
-    expect(mine.body.data.map((p: { status: string }) => p.status)).toContain('rented');
+    expect(mine.body.data.map((p: { status: string }) => p.status)).toContain('unavailable');
 
     const others = await request(app.getHttpServer())
       .get('/properties/my')
@@ -289,9 +295,15 @@ describe('Properties API (integration)', () => {
     const { token } = await seedAndToken(app, 'delimg@test.dev');
     const created = await createProperty(token, {}, true);
     const propertyId = created.body._id as string;
-    const imagePublicId = created.body.images[0].publicId as string;
+    const propertyModel = app.get<Model<Property>>(
+      getModelToken(Property.name),
+    );
+    const storedImage = (await propertyModel.findById(propertyId).lean())
+      ?.images?.[0];
+    const imagePublicId = storedImage?.publicId as string;
+    const imageResourceType = storedImage?.resourceType as string;
 
-    const docRes = await request(app.getHttpServer())
+    await request(app.getHttpServer())
       .post(`/properties/${propertyId}/verification-documents`)
       .set(authHeader(token))
       .attach('documents', PDF_BUFFER, {
@@ -299,10 +311,10 @@ describe('Properties API (integration)', () => {
         contentType: 'application/pdf',
       })
       .expect(201);
-    const docPublicId = docRes.body.verificationDocuments[0]
-      .publicId as string;
-    const docResourceType = docRes.body.verificationDocuments[0]
-      .resourceType as string;
+    const storedDoc = (await propertyModel.findById(propertyId).lean())
+      ?.verificationDocuments?.[0];
+    const docPublicId = storedDoc?.publicId as string;
+    const docResourceType = storedDoc?.resourceType as string;
 
     ctx.cloudinary.deleteImage.mockClear();
     await request(app.getHttpServer())
@@ -314,7 +326,7 @@ describe('Properties API (integration)', () => {
     // deleted with their correct resource types.
     expect(ctx.cloudinary.deleteImage).toHaveBeenCalledWith(
       imagePublicId,
-      'image',
+      imageResourceType,
     );
     expect(ctx.cloudinary.deleteImage).toHaveBeenCalledWith(
       docPublicId,
@@ -326,9 +338,6 @@ describe('Properties API (integration)', () => {
     await request(app.getHttpServer())
       .get(`/properties/${propertyId}`)
       .expect(404);
-    const propertyModel = app.get<Model<Property>>(
-      getModelToken(Property.name),
-    );
     const kept = await propertyModel.findById(propertyId).lean();
     expect(kept).toBeTruthy();
     expect(kept?.deletedAt).toBeInstanceOf(Date);
@@ -348,7 +357,11 @@ describe('Properties API (integration)', () => {
     const { token } = await seedAndToken(app, 'delfail@test.dev');
     const created = await createProperty(token, {}, true);
     const propertyId = created.body._id as string;
-    const imagePublicId = created.body.images[0].publicId as string;
+    const propertyModel = app.get<Model<Property>>(
+      getModelToken(Property.name),
+    );
+    const imagePublicId = (await propertyModel.findById(propertyId).lean())
+      ?.images?.[0]?.publicId as string;
 
     ctx.cloudinary.deleteImage.mockRejectedValueOnce(
       new Error('cloudinary down'),
