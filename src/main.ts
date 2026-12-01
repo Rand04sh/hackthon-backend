@@ -1,3 +1,4 @@
+```typescript name=src/main.ts
 import { ConfigService } from '@nestjs/config';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -11,8 +12,13 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     instrument: ObserveInstrument,
   });
+
+  const config = app.get(ConfigService);
+
   app.set('query parser', 'extended');
+
   app.useGlobalFilters(new HttpExceptionFilter());
+
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
@@ -31,14 +37,13 @@ async function bootstrap() {
     .filter(Boolean);
   app.enableCors({ origin: origins });
 
-
-if (config.get<string>('nodeEnv') !== 'production') {
-  setupSwagger(app);
-}
-
+  if (config.get<string>('nodeEnv') !== 'production') {
+    setupSwagger(app);
+  }
 
   const port = config.get<number>('port', 3000);
   await app.listen(port);
-  new Logger('Bootstrap').log(Application is listening on port ${port});
+  new Logger('Bootstrap').log(`Application is listening on port ${port}`);
 }
 await bootstrap();
+```
