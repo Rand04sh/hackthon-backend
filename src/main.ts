@@ -32,11 +32,10 @@ async function bootstrap() {
 
   const port = config.get<number>('port', 3000);
 
-  // Trust proxy only when deployed behind a trusted reverse proxy.
-  // Configure the value according to your hosting infrastructure.
-  const trustProxy = config.get<boolean>('trustProxy', false);
-
-  if (trustProxy) {
+  // Trust proxy only when deployed behind a trusted reverse proxy
+  // (Render, Railway, etc. send X-Forwarded-For). Required so the
+  // throttler sees real client IPs instead of the proxy's.
+  if (process.env.TRUST_PROXY === 'true') {
     app.set('trust proxy', 1);
   }
 
@@ -61,10 +60,6 @@ async function bootstrap() {
       whitelist: true,
       forbidNonWhitelisted: true,
       transform: true,
-      transformOptions: {
-        enableImplicitConversion: true,
-      },
-      disableErrorMessages: isProduction,
     }),
   );
 
