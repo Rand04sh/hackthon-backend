@@ -72,6 +72,17 @@ describe('property amenity fields', () => {
         ).toBe(true);
       },
     );
+
+    it('rejects null amenity values', async () => {
+      const dto = plainToInstance(CreatePropertyDto, {
+        ...validCreatePayload,
+        hasSolarPower: null,
+        nearUniversity: null,
+        nearTransportation: null,
+      });
+      const errors = await validate(dto);
+      expect(amenityErrors(errors)).toHaveLength(3);
+    });
   });
 
   describe('UpdatePropertyDto', () => {
@@ -109,9 +120,10 @@ describe('property amenity fields', () => {
       const dto = plainToInstance(UpdatePropertyDto, {
         hasSolarPower: null,
         nearUniversity: null,
+        nearTransportation: null,
       });
       const errors = await validate(dto);
-      expect(amenityErrors(errors)).toHaveLength(2);
+      expect(amenityErrors(errors)).toHaveLength(3);
     });
   });
 

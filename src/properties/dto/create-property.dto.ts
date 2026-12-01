@@ -154,43 +154,43 @@ export class CreatePropertyDto {
   // Feature flags (advertiser-declared). `nearUniversity` and
   // `nearTransportation` double as the legacy amenity fields.
   @ApiPropertyOptional({ example: true })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Transform(toStrictBoolean)
   @IsBoolean()
   solarPower?: boolean;
 
   @ApiPropertyOptional({ example: true })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Transform(toStrictBoolean)
   @IsBoolean()
   furnished?: boolean;
 
   @ApiPropertyOptional({ example: false })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Transform(toStrictBoolean)
   @IsBoolean()
   elevator?: boolean;
 
   @ApiPropertyOptional({ example: true })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Transform(toStrictBoolean)
   @IsBoolean()
   nearUniversity?: boolean;
 
   @ApiPropertyOptional({ example: false })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Transform(toStrictBoolean)
   @IsBoolean()
   nearTransportation?: boolean;
 
   @ApiPropertyOptional({ example: true })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Transform(toStrictBoolean)
   @IsBoolean()
   transportProvided?: boolean;
 
   @ApiPropertyOptional({ example: false })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Transform(toStrictBoolean)
   @IsBoolean()
   internet?: boolean;

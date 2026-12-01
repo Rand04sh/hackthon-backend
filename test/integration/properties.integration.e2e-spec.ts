@@ -301,7 +301,9 @@ describe('Properties API (integration)', () => {
     const storedImage = (await propertyModel.findById(propertyId).lean())
       ?.images?.[0];
     const imagePublicId = storedImage?.publicId as string;
-    const imageResourceType = storedImage?.resourceType as string;
+    // PropertyImage stores only { url, publicId }; image assets are always
+    // deleted with the 'image' resource type (see collectCloudinaryAssets).
+    const imageResourceType = 'image';
 
     await request(app.getHttpServer())
       .post(`/properties/${propertyId}/verification-documents`)

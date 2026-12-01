@@ -288,9 +288,9 @@ describe('ReviewsService', () => {
       propertiesService.findExisting.mockResolvedValue({
         owner: new Types.ObjectId(OWNER_ID),
       });
-      reviewModel.findOne.mockReturnValue({
-        lean: vi.fn().mockResolvedValue(null),
-      });
+      // upsertDirectReview awaits findOne() directly (document, not .lean()),
+      // so the default is "no existing review".
+      reviewModel.findOne.mockResolvedValue(null);
       reviewModel.create.mockResolvedValue({ _id: REVIEW_ID });
       reviewModel.findById.mockReturnValue(populatedQuery(populatedReview));
     });
