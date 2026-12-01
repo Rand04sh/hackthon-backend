@@ -176,14 +176,10 @@ describe('Verification flows (integration)', () => {
       const { token } = await seedAndToken(app, 'docowner@test.dev', 'owner');
       const adminToken = await makeAdmin(app, 'docowner-admin@test.dev');
       const property = await createProperty(token);
+      expect(property.status).toBe('active');
 
-      // New listings start 'pending'; publish via admin approval so the
-      // "publication status unchanged" assertion is meaningful.
-      await request(app.getHttpServer())
-        .post(`/properties/verification/${property._id}/approve`)
-        .set(authHeader(adminToken))
-        .expect(201);
-
+      // Listings publish immediately as 'active'; ownership verification is
+      // a separate track. Submitting documents must not change publication.
       const res = await submitDocuments(token, property._id).expect(201);
       expect(res.body.verificationStatus).toBe('pending');
       expect(res.body.status).toBe('active');
@@ -207,8 +203,8 @@ describe('Verification flows (integration)', () => {
         .set(authHeader(token))
         .expect(400);
 
-      // New listings are 'pending' and hidden from anonymous viewers; fetch
-      // as the owner, who can always see their own property.
+      // Listings are 'active' and publicly visible; fetch as the owner to
+      // also cover the owner-scoped read path.
       const res = await request(app.getHttpServer())
         .get(`/properties/${property._id}`)
         .set(authHeader(token))

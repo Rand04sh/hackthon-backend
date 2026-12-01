@@ -124,7 +124,7 @@ describe('Account deletion preserves history (integration)', () => {
     const list = await request(app.getHttpServer())
       .get('/properties')
       .expect(200);
-    expect(list.body.data.map((p: { _id: string }) => p._id)).not.toContain(
+    expect(list.body.data.map((p: { id: string }) => p.id)).not.toContain(
       propertyId,
     );
     for (const attempt of [
@@ -151,7 +151,7 @@ describe('Account deletion preserves history (integration)', () => {
     // Historical records survive and stay linked.
     expect(await contactRequestModel.findById(crId).lean()).toBeTruthy();
     expect(await reviewModel.findById(review.body.id).lean()).toBeTruthy();
-    expect(await reportModel.findById(report.body._id).lean()).toBeTruthy();
+    expect(await reportModel.findById(report.body.id).lean()).toBeTruthy();
 
     // The review record survives in the DB, but per the historical-access
     // policy a regular user no longer sees it in their own list once the
@@ -176,11 +176,11 @@ describe('Account deletion preserves history (integration)', () => {
       .set(authHeader(adminToken))
       .expect(200);
     const found = reports.body.data.find(
-      (r: { _id: string }) => r._id === report.body._id,
+      (r: { id: string }) => r.id === report.body.id,
     );
     expect(found).toBeTruthy();
-    expect(found.property.title).toBe('شقةية');
-    expect(found.reporter.name).toBe('reporter');
+    expect(found.propertyTitle).toBe('شقةية');
+    expect(found.reporterName).toBe('reporter');
 
     // Public review surfaces for the deleted property are closed.
     await request(app.getHttpServer())
@@ -202,7 +202,7 @@ describe('Account deletion preserves history (integration)', () => {
     const publicList = await request(app.getHttpServer())
       .get('/properties')
       .expect(200);
-    expect(publicList.body.data.map((p: { _id: string }) => p._id)).toContain(
+    expect(publicList.body.data.map((p: { id: string }) => p.id)).toContain(
       otherPropertyId,
     );
   });
