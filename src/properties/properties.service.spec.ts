@@ -639,7 +639,7 @@ describe('PropertiesService', () => {
 
       const result = await service.findOne(VALID_ID);
 
-      expect(result).toMatchObject({ _id: VALID_ID, status: 'active' });
+      expect(result).toMatchObject({ id: VALID_ID, status: 'active' });
     });
 
     it('throws NotFoundException when the property does not exist', async () => {
@@ -2184,6 +2184,79 @@ describe('PropertiesService', () => {
       expect(payload.hasSolarPower).toBe(false);
       expect(payload.nearUniversity).toBe(false);
       expect(payload.nearTransportation).toBe(false);
+    });
+
+    it('creates a property honoring the legacy hasSolarPower alias', async () => {
+      usersService.findOne.mockResolvedValue({ _id: OWNER_ID });
+      propertyModel.create.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID }),
+      });
+
+      await service.create(
+        { ...createDto, hasSolarPower: true },
+        OWNER_ID,
+        ownerActor,
+      );
+
+      expect(propertyModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          features: expect.objectContaining({ solarPower: true }),
+          hasSolarPower: true,
+        }),
+      );
+    });
+
+    it('prefers the canonical solarPower field over the hasSolarPower alias on create', async () => {
+      usersService.findOne.mockResolvedValue({ _id: OWNER_ID });
+      propertyModel.create.mockResolvedValue({
+        toObject: () => ({ _id: VALID_ID }),
+      });
+
+      await service.create(
+        { ...createDto, solarPower: true, hasSolarPower: false },
+        OWNER_ID,
+        ownerActor,
+      );
+
+      expect(propertyModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          features: expect.objectContaining({ solarPower: true }),
+          hasSolarPower: true,
+        }),
+      );
+    });
+
+    it('applies the hasSolarPower alias on partial update without touching other features', async () => {
+      const doc = {
+        owner: new Types.ObjectId(OWNER_ID),
+        features: {
+          solarPower: false,
+          nearUniversity: true,
+          nearTransportation: true,
+        },
+        hasSolarPower: false,
+        nearUniversity: true,
+        nearTransportation: true,
+        set: vi.fn(),
+        save: vi.fn().mockResolvedValue(undefined),
+        toObject: vi.fn().mockReturnValue({ _id: VALID_ID }),
+      };
+      propertyModel.findById.mockResolvedValue(doc);
+
+      await service.update(
+        VALID_ID,
+        { hasSolarPower: true },
+        ownerUser,
+      );
+
+      expect(doc.set).toHaveBeenCalledWith('features', {
+        solarPower: true,
+        nearUniversity: true,
+        nearTransportation: true,
+      });
+      expect(doc.set).toHaveBeenCalledWith('hasSolarPower', true);
+      expect(doc.set).toHaveBeenCalledWith('nearUniversity', true);
+      expect(doc.set).toHaveBeenCalledWith('nearTransportation', true);
     });
 
     it('updates a single amenity and syncs the legacy flat booleans', async () => {

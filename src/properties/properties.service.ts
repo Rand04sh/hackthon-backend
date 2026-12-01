@@ -924,11 +924,12 @@ export class PropertiesService {
       }
     }
     // Legacy alias: hasSolarPower feeds features.solarPower when the new
-    // field was not explicitly provided.
+    // field was not explicitly provided. The check must look at the raw DTO
+    // value — in non-partial mode result.solarPower already holds the `false`
+    // default, which would otherwise mask the alias on create.
     if (
-      raw.hasSolarPower !== undefined &&
-      typeof raw.hasSolarPower === 'boolean' &&
-      result.solarPower === undefined
+      typeof raw.solarPower !== 'boolean' &&
+      typeof raw.hasSolarPower === 'boolean'
     ) {
       result.solarPower = raw.hasSolarPower;
     }
