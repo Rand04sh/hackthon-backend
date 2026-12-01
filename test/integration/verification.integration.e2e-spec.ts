@@ -64,9 +64,16 @@ describe('Verification flows (integration)', () => {
       const propertyModel = app.get<Model<Property>>(
         getModelToken(Property.name),
       );
+      // New listings start as 'pending'; the cron only expires 'active' ones,
+      // so publish it first to exercise the real expiry path.
       await propertyModel.updateOne(
         { _id: property._id },
-        { $set: { lastConfirmedAt: new Date(Date.now() - EIGHT_DAYS_MS) } },
+        {
+          $set: {
+            status: 'active',
+            lastConfirmedAt: new Date(Date.now() - EIGHT_DAYS_MS),
+          },
+        },
       );
 
       const service = app.get(ListingVerificationService);
@@ -96,6 +103,12 @@ describe('Verification flows (integration)', () => {
         { _id: { $in: [recent._id, rented._id] } },
         { $set: { lastConfirmedAt: new Date(Date.now() - EIGHT_DAYS_MS) } },
       );
+      // Only 'active' listings are cron-eligible; publish the fresh one.
+      // The rented listing keeps its internal 'rented' status.
+      await propertyModel.updateOne(
+        { _id: recent._id },
+        { $set: { status: 'active' } },
+      );
 
       const service = app.get(ListingVerificationService);
       const hidden = await service.hideExpiredListings();
@@ -111,7 +124,8 @@ describe('Verification flows (integration)', () => {
       const byId = my.body.data.find(
         (p: { id: string }) => p.id === rented._id,
       );
-      expect(byId.status).toBe('rented');
+      // The API serializes the internal 'rented' status as 'unavailable'.
+      expect(byId.status).toBe('unavailable');
     });
 
     it('owner confirm reactivates a hidden listing and refreshes lastConfirmedAt', async () => {
@@ -160,11 +174,26 @@ describe('Verification flows (integration)', () => {
   describe('ownership verification', () => {
     it('lets the owner submit documents without changing publication status', async () => {
       const { token } = await seedAndToken(app, 'docowner@test.dev', 'owner');
+      const adminToken = await makeAdmin(app, 'docowner-admin@test.dev');
       const property = await createProperty(token);
+
+      // New listings start 'pending'; publish via admin approval so the
+      // "publication status unchanged" assertion is meaningful.
+      await request(app.getHttpServer())
+        .post(`/properties/verification/${property._id}/approve`)
+        .set(authHeader(adminToken))
+        .expect(201);
+
       const res = await submitDocuments(token, property._id).expect(201);
       expect(res.body.verificationStatus).toBe('pending');
       expect(res.body.status).toBe('active');
-      expect(res.body.verificationDocuments).toHaveLength(1);
+      // verificationDocuments is internal-only and never serialized; verify
+      // the stored document through the dedicated admin endpoint instead.
+      const docs = await request(app.getHttpServer())
+        .get(`/properties/verification/${property._id}/documents`)
+        .set(authHeader(adminToken))
+        .expect(200);
+      expect(docs.body).toHaveLength(1);
       expect(ctx.cloudinary.uploadPrivateDocument).toHaveBeenCalled();
     });
 
@@ -178,8 +207,11 @@ describe('Verification flows (integration)', () => {
         .set(authHeader(token))
         .expect(400);
 
+      // New listings are 'pending' and hidden from anonymous viewers; fetch
+      // as the owner, who can always see their own property.
       const res = await request(app.getHttpServer())
         .get(`/properties/${property._id}`)
+        .set(authHeader(token))
         .expect(200);
       expect(res.body.verificationStatus).toBe('unsubmitted');
       expect(ctx.cloudinary.uploadPrivateDocument).not.toHaveBeenCalled();
